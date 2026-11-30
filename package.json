@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test"
+    "test": "node --test",
+    "mcp": "node scripts/mcp-server.js"
   },
   "dependencies": {
     "html5-qrcode": "^2.3.8",

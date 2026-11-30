@@ -79,6 +79,8 @@ const DEFAULT_SETTINGS = {
   recurringMealDish: '',
   recurringMealSaveAsRecipe: true,
   alwaysShowBottomNav: true,
+  mcpEnabled: true,
+  mcpApiKey: '',
 };
 
 /* ---------------------------------- Helpers ---------------------------------- */
@@ -6154,6 +6156,8 @@ function SettingsTab() {
   const [bmBusy, setBmBusy] = useState(null);
   const [testCodeInput, setTestCodeInput] = useState('');
   const [rewindData, setRewindData] = useState(null);
+  const [mcpConfigTab, setMcpConfigTab] = useState('remote'); // 'remote' | 'stdio'
+  const [showMcpKey, setShowMcpKey] = useState(false);
   const cookbookSort = settings.cookbookSort || 'date-desc';
   const setCookbookSort = async (val) => { await updateSettings({ cookbookSort: val }); };
   useEffect(() => { setPeople(settings.people); }, [settings.people]);
@@ -6202,6 +6206,54 @@ function SettingsTab() {
       showToast('Statistiken gelöscht');
     }
   };
+
+  const generateNewMcpKey = async () => {
+    const bytes = new Uint8Array(24);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+    const newKey = `tp_mcp_${hex}`;
+    await updateSettings({ mcpApiKey: newKey, mcpEnabled: true });
+    setShowMcpKey(true);
+    showToast('Neuer MCP-Schlüssel generiert & gespeichert');
+  };
+
+  const copyTextToClipboard = async (text, label = 'Kopiert') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`${label} in die Zwischenablage kopiert!`);
+    } catch (_) {
+      showToast('Kopieren fehlgeschlagen', 'error');
+    }
+  };
+
+  const appOrigin = typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : 'https://tischplan.pages.dev';
+  const activeMcpKey = settings.mcpApiKey || '<DEIN_MCP_SCHLÜSSEL>';
+  const remoteMcpUrl = `${appOrigin}/api/mcp?key=${activeMcpKey}`;
+  const remoteMcpConfigJson = JSON.stringify({
+    mcpServers: {
+      tischplan: {
+        url: remoteMcpUrl,
+      },
+    },
+  }, null, 2);
+  const stdioMcpConfigJson = JSON.stringify({
+    mcpServers: {
+      tischplan: {
+        command: 'node',
+        args: ['scripts/mcp-server.js'],
+        env: {
+          TISCHPLAN_URL: appOrigin,
+          TISCHPLAN_MCP_KEY: activeMcpKey,
+        },
+      },
+    },
+  }, null, 2);
 
   const savePeople = async () => { await updateSettings({ people }); showToast('Gespeichert'); };
   const handleNotificationToggle = async (enabled) => {
@@ -7009,6 +7061,130 @@ function SettingsTab() {
             </p>
           </div>
         )}
+      </div>
+
+      <div className={cardCls}>
+        <div className="flex items-center justify-between mb-2">
+          <div className="text-sm font-semibold flex items-center gap-2 font-mono uppercase tracking-wide">
+            <Globe size={15} className="text-emerald-600" /> MCP-Server (Agenten-Anbindung)
+          </div>
+          <label className="flex items-center gap-1.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={settings.mcpEnabled !== false}
+              onChange={e => updateSettings({ mcpEnabled: e.target.checked })}
+              className="rounded border-stone-300 text-stone-900 focus:ring-stone-900"
+            />
+            <span className="text-xs font-mono text-stone-700">Aktiv</span>
+          </label>
+        </div>
+        <p className="text-xs text-stone-500 leading-normal mb-3">
+          Verbinde KI-Agenten (wie Antigravity) direkt mit deiner <strong>Einkaufsliste</strong> (z. B. für automatische Bestellungen bei Rewe Lieferservice oder Picnic inkl. Abhaken), deinen <strong>Rezepten mit Datum</strong> und dem <strong>Kalorien-Tracker</strong>.
+        </p>
+
+        <div className="space-y-3">
+          <div>
+            <label className={labelCls}>MCP-Zugriffsschlüssel</label>
+            <div className="flex gap-1.5 mt-1">
+              <input
+                type={showMcpKey ? 'text' : 'password'}
+                readOnly
+                value={settings.mcpApiKey || ''}
+                placeholder="Noch kein Schlüssel generiert"
+                className={inputCls + " font-mono text-xs bg-stone-50 flex-1"}
+              />
+              {settings.mcpApiKey && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowMcpKey(v => !v)}
+                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-stone-600 hover:bg-stone-50 text-xs font-mono flex-shrink-0"
+                  >
+                    {showMcpKey ? 'Verbergen' : 'Zeigen'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => copyTextToClipboard(settings.mcpApiKey, 'MCP-Schlüssel')}
+                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-stone-700 hover:bg-stone-50 text-xs font-mono flex items-center gap-1 flex-shrink-0"
+                    title="Schlüssel kopieren"
+                  >
+                    <Copy size={13} />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={generateNewMcpKey}
+                className="px-3 py-1.5 rounded-lg bg-stone-900 text-white text-xs font-mono font-semibold hover:bg-stone-800 flex-shrink-0"
+              >
+                {settings.mcpApiKey ? 'Neu' : 'Generieren'}
+              </button>
+            </div>
+          </div>
+
+          <div className="border-t border-stone-100 pt-2.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className={labelCls}>Konfiguration für Antigravity (mcp_config.json)</span>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => setMcpConfigTab('remote')}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono ${mcpConfigTab === 'remote' ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-600'}`}
+                >
+                  Remote HTTP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMcpConfigTab('stdio')}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono ${mcpConfigTab === 'stdio' ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-600'}`}
+                >
+                  Lokal (Stdio)
+                </button>
+              </div>
+            </div>
+
+            <pre className="p-2.5 rounded-lg bg-stone-900 text-stone-100 text-[11px] font-mono overflow-x-auto leading-relaxed select-all">
+              {mcpConfigTab === 'remote' ? remoteMcpConfigJson : stdioMcpConfigJson}
+            </pre>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  copyTextToClipboard(
+                    mcpConfigTab === 'remote' ? remoteMcpConfigJson : stdioMcpConfigJson,
+                    'MCP-Konfiguration'
+                  )
+                }
+                className={secondaryBtnCls + " py-1.5 text-xs font-mono flex-1"}
+              >
+                <Copy size={13} /> JSON-Config kopieren
+              </button>
+              {settings.mcpApiKey && (
+                <button
+                  type="button"
+                  onClick={() => copyTextToClipboard(remoteMcpUrl, 'MCP-Endpunkt-URL')}
+                  className="px-3 py-1.5 rounded-lg border border-stone-300 text-stone-700 hover:bg-stone-50 text-xs font-mono flex items-center gap-1.5"
+                >
+                  <ExternalLink size={13} /> URL kopieren
+                </button>
+              )}
+            </div>
+
+            <div className="text-[11px] text-stone-500 bg-stone-50 rounded-lg p-2.5 space-y-1">
+              <div className="font-mono font-semibold text-stone-700 uppercase text-[10px]">Bereitgestellte MCP-Tools:</div>
+              <div className="font-mono text-[11px] text-stone-600">
+                • <strong>Einkaufsliste:</strong> get_shopping_list, add_shopping_items, check_shopping_items, update_shopping_item_details, remove_shopping_items
+              </div>
+              <div className="font-mono text-[11px] text-stone-600">
+                • <strong>Rezepte &amp; Datum:</strong> get_mealplan_with_recipes, get_recipes, schedule_meal
+              </div>
+              <div className="font-mono text-[11px] text-stone-600">
+                • <strong>Kalorien &amp; Streak:</strong> get_calories_summary, log_calorie_entry
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className={cardCls}>
