@@ -101,7 +101,9 @@ export function generateRewindReport({ targetYear, statsState = {}, recipes = []
   const normalizedState = Array.isArray(statsState)
     ? { events: statsState }
     : (statsState && typeof statsState === 'object' ? statsState : {});
-  const events = Array.isArray(normalizedState.events) ? normalizedState.events : [];
+  const rawEvents = Array.isArray(normalizedState.events) ? normalizedState.events : [];
+  const events = rawEvents.filter(e => e && typeof e === 'object');
+  const safeRecipes = Array.isArray(recipes) ? recipes.filter(r => r && typeof r === 'object') : [];
 
   // Filter events by target year
   const yearEvents = events.filter(e => {
@@ -166,7 +168,7 @@ export function generateRewindReport({ targetYear, statsState = {}, recipes = []
   const mostActiveMonth = monthlyActivity[mostActiveMonthIdx] > 0 ? monthNames[mostActiveMonthIdx] : null;
 
   // 4. Recipes created in target year
-  const newRecipesInYear = recipes.filter(r => {
+  const newRecipesInYear = safeRecipes.filter(r => {
     if (!r.createdAt) return false;
     const y = new Date(r.createdAt).getFullYear();
     return y === targetYear;
@@ -174,7 +176,7 @@ export function generateRewindReport({ targetYear, statsState = {}, recipes = []
 
   // 5. Title word frequency: (A) in recipe catalog vs (B) weighted by cooking frequency
   const catalogWordMap = new Map();
-  recipes.forEach(r => {
+  safeRecipes.forEach(r => {
     const words = extractMeaningfulWords(r.title);
     words.forEach(w => catalogWordMap.set(w, (catalogWordMap.get(w) || 0) + 1));
   });
