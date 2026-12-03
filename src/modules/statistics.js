@@ -97,8 +97,11 @@ export function appendStatEvent(statsState, event) {
  * @param {boolean} [params.isPreview=false] - Whether triggered via test code preview
  * @returns {Object} Structured Rewind summary
  */
-export function generateRewindReport({ targetYear, statsState = {}, recipes = [], streakSummary = {}, isPreview = false }) {
-  const events = Array.isArray(statsState.events) ? statsState.events : [];
+export function generateRewindReport({ targetYear, statsState = {}, recipes = [], streakSummary = {}, isPreview = false } = {}) {
+  const normalizedState = Array.isArray(statsState)
+    ? { events: statsState }
+    : (statsState && typeof statsState === 'object' ? statsState : {});
+  const events = Array.isArray(normalizedState.events) ? normalizedState.events : [];
 
   // Filter events by target year
   const yearEvents = events.filter(e => {
@@ -131,13 +134,16 @@ export function generateRewindReport({ targetYear, statsState = {}, recipes = []
   yearEvents
     .filter(e => e.type === EVENT_TYPES.SHOPPING_ADD)
     .forEach(e => {
-      const isManual = e.source === 'manual';
+      const isManual = e.source === 'manual' || e.isManual === true;
       if (isManual) manualShoppingCount++;
       else autoShoppingCount++;
 
       const key = e.productName || e.productId || 'Unbenannt';
-      const prev = shoppingProductMap.get(key) || { name: key, count: 0, icon: e.icon || 'Package' };
+      const prev = shoppingProductMap.get(key) || { name: key, count: 0, total: 0, manual: 0, auto: 0, icon: e.icon || 'Package' };
       prev.count += 1;
+      prev.total += 1;
+      if (isManual) prev.manual += 1;
+      else prev.auto += 1;
       shoppingProductMap.set(key, prev);
     });
 
@@ -192,7 +198,8 @@ export function generateRewindReport({ targetYear, statsState = {}, recipes = []
   return {
     targetYear,
     isPreview,
-    startDate: statsState.startedAt || `${targetYear}-01-01`,
+    startDate: normalizedState.startedAt || `${targetYear}-01-01`,
+    totalEvents: yearEvents.length,
     totalCookedCount,
     topCookedRecipes,
     topShoppingProducts,

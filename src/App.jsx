@@ -744,6 +744,22 @@ function getRecipePreview(recipe, disableExternal = false) {
 }
 
 
+async function recordStatEvent(type, payload = {}) {
+  try {
+    const rawStats = await storageGet(STATS_STORAGE_KEY, true, { events: [], enabled: true });
+    const statsState = Array.isArray(rawStats)
+      ? { events: rawStats, enabled: true }
+      : (rawStats && typeof rawStats === 'object' ? rawStats : { events: [], enabled: true });
+    const ev = createStatEvent(type, payload);
+    const nextState = appendStatEvent(statsState, ev);
+    if (nextState !== statsState) {
+      await storageSet(STATS_STORAGE_KEY, nextState, true);
+    }
+  } catch (e) {
+    console.error('Statistik-Event konnte nicht gespeichert werden:', e);
+  }
+}
+
 async function storageGet(key, shared, fallback) {
   const res = await storageGetDetailed(key, shared, fallback);
   return res.value;
@@ -3942,8 +3958,7 @@ function CookModeModal({ recipe, multiplier = 1, onClose }) {
             <button
               onClick={async () => {
                 try {
-                  const ev = createStatEvent(EVENT_TYPES.RECIPE_COOKED, { recipeId: recipe.id, recipeTitle: recipe.title });
-                  await appendStatEvent(ev, storageGet, storageSet);
+                  await recordStatEvent(EVENT_TYPES.RECIPE_COOKED, { recipeId: recipe.id, recipeTitle: recipe.title });
                   showToast('Rezept als gekocht verbucht! 🍳');
                 } catch (e) {
                   console.error(e);
@@ -4172,8 +4187,7 @@ function RecipeDetailModal({ recipe: initialRecipe, multiplier = 1, onClose }) {
               <button
                 onClick={async () => {
                   try {
-                    const ev = createStatEvent(EVENT_TYPES.RECIPE_COOKED, { recipeId: recipe.id, recipeTitle: recipe.title });
-                    await appendStatEvent(ev, storageGet, storageSet);
+                    await recordStatEvent(EVENT_TYPES.RECIPE_COOKED, { recipeId: recipe.id, recipeTitle: recipe.title });
                     showToast('Als gekocht verbucht! 🍳');
                   } catch (e) {
                     console.error(e);
@@ -4973,9 +4987,18 @@ function WeekIngredientResolutionModal({ pendingChoices, allProducts, onConfirm,
 /* ---------------------------------- Rewind Modal (Jahresrückblick) ---------------------------------- */
 function RewindModal({ report, year, profileName, onClose }) {
   if (!report) return null;
-  const { topShoppingProducts, mostCookedRecipes, activeMonths, titleWords, totalEvents, isPreview, collectionStartedAt } = report;
+  const {
+    topShoppingProducts = [],
+    topCookedRecipes = [],
+    monthBreakdown = [],
+    topCatalogWords = [],
+    totalEvents = 0,
+    isPreview,
+  } = report;
 
-  const monthNames = ['', 'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+  const activeMonths = monthBreakdown
+    .filter(m => m.count > 0)
+    .sort((a, b) => b.count - a.count);
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center z-[80] p-3 animate-fade-in" onClick={onClose}>
@@ -5013,9 +5036,9 @@ function RewindModal({ report, year, profileName, onClose }) {
             <div className="flex items-center gap-2 text-amber-400 font-mono text-xs uppercase tracking-wider font-semibold">
               <Utensils size={14} /> Meistgekochte Rezepte
             </div>
-            {mostCookedRecipes.length > 0 ? (
+            {topCookedRecipes.length > 0 ? (
               <div className="space-y-2">
-                {mostCookedRecipes.map((r, i) => (
+                {topCookedRecipes.map((r, i) => (
                   <div key={i} className="flex items-center justify-between text-sm py-1 border-b border-stone-800/50 last:border-0">
                     <span className="truncate pr-2 font-medium text-stone-200">
                       <span className="text-amber-500 font-mono mr-2 font-bold">{i + 1}.</span> {r.title}
@@ -5046,8 +5069,8 @@ function RewindModal({ report, year, profileName, onClose }) {
                       <span className="text-emerald-500 font-mono mr-2 font-bold">{i + 1}.</span> {p.name}
                     </span>
                     <span className="font-mono text-[11px] text-stone-400 flex items-center gap-1.5">
-                      <span className="text-emerald-300 font-bold">{p.total}x</span>
-                      <span className="text-[10px] text-stone-500">({p.manual} man. / {p.auto} auto)</span>
+                      <span className="text-emerald-300 font-bold">{p.total ?? p.count}x</span>
+                      <span className="text-[10px] text-stone-500">({p.manual ?? 0} man. / {p.auto ?? 0} auto)</span>
                     </span>
                   </div>
                 ))}
@@ -5066,27 +5089,24 @@ function RewindModal({ report, year, profileName, onClose }) {
                 <Calendar size={14} /> Koch-Aktivität nach Monat
               </div>
               <div className="grid grid-cols-2 gap-2 text-xs">
-                {activeMonths.slice(0, 4).map(m => {
-                  const mNum = parseInt(m.month.split('-')[1]);
-                  return (
-                    <div key={m.month} className="p-2 bg-stone-950/60 rounded-lg border border-stone-800 flex justify-between items-center">
-                      <span className="font-medium text-stone-300">{monthNames[mNum] || m.month}</span>
-                      <span className="font-mono font-bold text-indigo-300">{m.count}x</span>
-                    </div>
-                  );
-                })}
+                {activeMonths.slice(0, 4).map(m => (
+                  <div key={m.name} className="p-2 bg-stone-950/60 rounded-lg border border-stone-800 flex justify-between items-center">
+                    <span className="font-medium text-stone-300">{m.name}</span>
+                    <span className="font-mono font-bold text-indigo-300">{m.count}x</span>
+                  </div>
+                ))}
               </div>
             </div>
           )}
 
           {/* Card 4: Häufige Rezept-Titelwörter */}
-          {titleWords.length > 0 && (
+          {topCatalogWords.length > 0 && (
             <div className="p-4 rounded-2xl bg-gradient-to-br from-stone-900 to-stone-900/60 border border-stone-800 space-y-3">
               <div className="flex items-center gap-2 text-rose-400 font-mono text-xs uppercase tracking-wider font-semibold">
                 <Tag size={14} /> Beliebte Themen im Rezeptbestand
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {titleWords.map(tw => (
+                {topCatalogWords.map(tw => (
                   <span key={tw.word} className="px-2.5 py-1 rounded-full text-xs font-mono bg-rose-500/10 border border-rose-500/20 text-rose-300">
                     #{tw.word} <span className="opacity-60 text-[10px]">({tw.count})</span>
                   </span>
@@ -5417,8 +5437,7 @@ function ShoppingTab() {
     showToast(`${name} auf die Liste gesetzt`);
 
     try {
-      const ev = createStatEvent(EVENT_TYPES.SHOPPING_ADD, { productName: name, isManual: true });
-      appendStatEvent(ev, storageGet, storageSet);
+      recordStatEvent(EVENT_TYPES.SHOPPING_ADD, { productName: name, source: 'manual' });
     } catch (e) {
       console.error(e);
     }
@@ -5438,8 +5457,7 @@ function ShoppingTab() {
 
     if (!isNowCompleted) {
       try {
-        const ev = createStatEvent(EVENT_TYPES.SHOPPING_ADD, { productName: item.name, isManual: true });
-        appendStatEvent(ev, storageGet, storageSet);
+        recordStatEvent(EVENT_TYPES.SHOPPING_ADD, { productName: item.name, source: 'manual' });
       } catch (e) {
         console.error(e);
       }
@@ -5587,8 +5605,7 @@ function ShoppingTab() {
       }
 
       try {
-        const ev = createStatEvent(EVENT_TYPES.SHOPPING_ADD, { productName: newItem.name, isManual: false });
-        await appendStatEvent(ev, storageGet, storageSet);
+        await recordStatEvent(EVENT_TYPES.SHOPPING_ADD, { productName: newItem.name, source: 'auto' });
       } catch (e) {
         console.error(e);
       }
@@ -6179,8 +6196,16 @@ function SettingsTab() {
 
   const openRewindModal = async (targetYear = new Date().getFullYear(), isPreview = true) => {
     try {
-      const events = await storageGet(STATS_STORAGE_KEY, true, []);
-      const report = generateRewindReport(events, recipes, targetYear, isPreview);
+      const rawStats = await storageGet(STATS_STORAGE_KEY, true, { events: [], enabled: true });
+      const statsState = Array.isArray(rawStats)
+        ? { events: rawStats, enabled: true }
+        : (rawStats && typeof rawStats === 'object' ? rawStats : { events: [], enabled: true });
+      const report = generateRewindReport({
+        targetYear,
+        statsState,
+        recipes: Array.isArray(recipes) ? recipes : [],
+        isPreview,
+      });
       const activePerson = settings.people?.[profile?.personIndex ?? 0];
       setRewindData({ report, year: targetYear, profileName: activePerson?.name || 'Haushalt' });
     } catch (e) {
@@ -6202,7 +6227,7 @@ function SettingsTab() {
 
   const handleClearStats = async () => {
     if (window.confirm('Möchtest du die gespeicherten internen Nutzungsstatistiken wirklich unwiderruflich löschen?')) {
-      await storageSet(STATS_STORAGE_KEY, [], true);
+      await storageSet(STATS_STORAGE_KEY, { events: [], enabled: true }, true);
       showToast('Statistiken gelöscht');
     }
   };
@@ -7197,7 +7222,7 @@ function SettingsTab() {
               type="text"
               value={testCodeInput}
               onChange={e => setTestCodeInput(e.target.value)}
-              placeholder="Testcode (z. B. TISCHPLAN-REWIND)"
+              placeholder="TISCHPLAN-REWIND"
               className={inputCls + " text-xs font-mono uppercase"}
               onKeyDown={e => e.key === 'Enter' && handleTestCodeSubmit()}
             />
@@ -7231,12 +7256,12 @@ function SettingsTab() {
 
       <div className={cardCls + " bg-stone-50 border-dashed border-stone-300 text-center flex flex-col items-center justify-center p-4"}>
         <div className="text-xs text-stone-400 font-mono uppercase tracking-widest">Programmversion</div>
-        <div className="text-lg font-bold text-stone-800 mt-1">v1.12.0</div>
+        <div className="text-lg font-bold text-stone-800 mt-1">v1.12.1</div>
         <div className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full mt-1.5 border border-emerald-100 uppercase tracking-wider font-mono">
           Codename: Milchreis 🍚
         </div>
         <div className="text-[10px] text-stone-450 mt-2 font-mono uppercase leading-normal">
-          Verlauf: v1.0.0 (Apfelkuchen) · v1.1.0 (Brokkoliauflauf) · v1.2.0 (Cacio e Pepe) · v1.3.6 (Dampfnudel) · v1.4.1 (Erbsensuppe) · v1.5.7 (Flammkuchen) · v1.6.0 (Gyros) · v1.7.3 (Hefezopf) · v1.8.22 (Ingwertee) · v1.9.1 (Jägermeister) · v1.10.19 (Kaiserschmarrn) · v1.11.7 (Lebkuchen) · v1.12.0 (Milchreis)
+          Verlauf: v1.0.0 (Apfelkuchen) · v1.1.0 (Brokkoliauflauf) · v1.2.0 (Cacio e Pepe) · v1.3.6 (Dampfnudel) · v1.4.1 (Erbsensuppe) · v1.5.7 (Flammkuchen) · v1.6.0 (Gyros) · v1.7.3 (Hefezopf) · v1.8.22 (Ingwertee) · v1.9.1 (Jägermeister) · v1.10.19 (Kaiserschmarrn) · v1.11.7 (Lebkuchen) · v1.12.1 (Milchreis)
         </div>
       </div>
 
