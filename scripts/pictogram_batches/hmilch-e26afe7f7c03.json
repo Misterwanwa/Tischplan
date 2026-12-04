@@ -1,0 +1,59 @@
+{
+  "products": [
+    {
+      "id": "hmilch",
+      "name": "H-Milch",
+      "category": "Milchprodukte"
+    },
+    {
+      "id": "vanillemilch",
+      "name": "Vanillemilch",
+      "category": "Milchprodukte"
+    },
+    {
+      "id": "sahneersatz",
+      "name": "Vegane Sahne",
+      "category": "Milchprodukte"
+    },
+    {
+      "id": "vegane_butter",
+      "name": "Vegane Butter",
+      "category": "Milchprodukte"
+    },
+    {
+      "id": "griebenschmalz",
+      "name": "Griebenschmalz",
+      "category": "Milchprodukte"
+    },
+    {
+      "id": "schweineschmalz",
+      "name": "Schweineschmalz",
+      "category": "Milchprodukte"
+    },
+    {
+      "id": "bergkase",
+      "name": "Bergkäse",
+      "category": "Käse"
+    },
+    {
+      "id": "gorgonzola",
+      "name": "Gorgonzola",
+      "category": "Käse"
+    },
+    {
+      "id": "scheibenkase",
+      "name": "Scheibenkäse",
+      "category": "Käse"
+    }
+  ],
+  "unusedCells": 0,
+  "prompt": "Nine white outline doodles in a 3x3 grid on opaque black, in the specified order. Threshold and remove the black background, separate cells and trace white contours. Archival PNG is a 210px downsample of the cleaned high-resolution source.",
+  "sourceResolution": [
+    1254,
+    1254
+  ],
+  "archiveResolution": [
+    210,
+    210
+  ]
+}
