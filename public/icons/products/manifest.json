@@ -2641,6 +2641,42 @@
     "schmelzkase": {
       "file": "schmelzkase.svg",
       "reviewed": true
+    },
+    "geflugelwurst": {
+      "file": "geflugelwurst.svg",
+      "reviewed": true
+    },
+    "mettwurst": {
+      "file": "mettwurst.svg",
+      "reviewed": true
+    },
+    "lammfleisch": {
+      "file": "lammfleisch.svg",
+      "reviewed": true
+    },
+    "gansebrust": {
+      "file": "gansebrust.svg",
+      "reviewed": true
+    },
+    "pfefferbeisser": {
+      "file": "pfefferbeisser.svg",
+      "reviewed": true
+    },
+    "cig_kofte": {
+      "file": "cig_kofte.svg",
+      "reviewed": true
+    },
+    "thunfisch_steak": {
+      "file": "thunfisch_steak.svg",
+      "reviewed": true
+    },
+    "kabeljau": {
+      "file": "kabeljau.svg",
+      "reviewed": true
+    },
+    "forelle": {
+      "file": "forelle.svg",
+      "reviewed": true
     }
   }
 }
