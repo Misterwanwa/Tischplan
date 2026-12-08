@@ -2605,6 +2605,42 @@
     "gruyere": {
       "file": "gruyere.svg",
       "reviewed": true
+    },
+    "raclettekase": {
+      "file": "raclettekase.svg",
+      "reviewed": true
+    },
+    "fonduekase": {
+      "file": "fonduekase.svg",
+      "reviewed": true
+    },
+    "ziegenkase": {
+      "file": "ziegenkase.svg",
+      "reviewed": true
+    },
+    "harzer_kase": {
+      "file": "harzer_kase.svg",
+      "reviewed": true
+    },
+    "provolone": {
+      "file": "provolone.svg",
+      "reviewed": true
+    },
+    "maasdammer": {
+      "file": "maasdammer.svg",
+      "reviewed": true
+    },
+    "leerdammer": {
+      "file": "leerdammer.svg",
+      "reviewed": true
+    },
+    "havarti": {
+      "file": "havarti.svg",
+      "reviewed": true
+    },
+    "schmelzkase": {
+      "file": "schmelzkase.svg",
+      "reviewed": true
     }
   }
 }
