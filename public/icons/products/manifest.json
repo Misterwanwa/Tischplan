@@ -2677,6 +2677,42 @@
     "forelle": {
       "file": "forelle.svg",
       "reviewed": true
+    },
+    "ziegenfrischkase": {
+      "file": "ziegenfrischkase.svg",
+      "reviewed": true
+    },
+    "stilton": {
+      "file": "stilton.svg",
+      "reviewed": true
+    },
+    "munsterkase": {
+      "file": "munsterkase.svg",
+      "reviewed": true
+    },
+    "obazda": {
+      "file": "obazda.svg",
+      "reviewed": true
+    },
+    "grillschimmel": {
+      "file": "grillschimmel.svg",
+      "reviewed": true
+    },
+    "schnittkase": {
+      "file": "schnittkase.svg",
+      "reviewed": true
+    },
+    "taleggio": {
+      "file": "taleggio.svg",
+      "reviewed": true
+    },
+    "zauchenkaese": {
+      "file": "zauchenkaese.svg",
+      "reviewed": true
+    },
+    "veganer_kase_scheiben": {
+      "file": "veganer_kase_scheiben.svg",
+      "reviewed": true
     }
   }
 }
