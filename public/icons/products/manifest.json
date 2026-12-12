@@ -2713,6 +2713,42 @@
     "veganer_kase_scheiben": {
       "file": "veganer_kase_scheiben.svg",
       "reviewed": true
+    },
+    "raucherforelle": {
+      "file": "raucherforelle.svg",
+      "reviewed": true
+    },
+    "meeresfruchte": {
+      "file": "meeresfruchte.svg",
+      "reviewed": true
+    },
+    "scholle": {
+      "file": "scholle.svg",
+      "reviewed": true
+    },
+    "seelachs": {
+      "file": "seelachs.svg",
+      "reviewed": true
+    },
+    "zander": {
+      "file": "zander.svg",
+      "reviewed": true
+    },
+    "wolfsbarsch": {
+      "file": "wolfsbarsch.svg",
+      "reviewed": true
+    },
+    "strettlachs": {
+      "file": "strettlachs.svg",
+      "reviewed": true
+    },
+    "heringsfilet": {
+      "file": "heringsfilet.svg",
+      "reviewed": true
+    },
+    "matjes": {
+      "file": "matjes.svg",
+      "reviewed": true
     }
   }
 }
