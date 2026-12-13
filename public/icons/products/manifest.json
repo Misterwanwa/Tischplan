@@ -2749,6 +2749,42 @@
     "matjes": {
       "file": "matjes.svg",
       "reviewed": true
+    },
+    "makrele": {
+      "file": "makrele.svg",
+      "reviewed": true
+    },
+    "sardinen": {
+      "file": "sardinen.svg",
+      "reviewed": true
+    },
+    "sardellen": {
+      "file": "sardellen.svg",
+      "reviewed": true
+    },
+    "tintenfisch": {
+      "file": "tintenfisch.svg",
+      "reviewed": true
+    },
+    "flusskrebse": {
+      "file": "flusskrebse.svg",
+      "reviewed": true
+    },
+    "surimi": {
+      "file": "surimi.svg",
+      "reviewed": true
+    },
+    "nordseekrabben": {
+      "file": "nordseekrabben.svg",
+      "reviewed": true
+    },
+    "pangasius": {
+      "file": "pangasius.svg",
+      "reviewed": true
+    },
+    "rotbarsch": {
+      "file": "rotbarsch.svg",
+      "reviewed": true
     }
   }
 }
