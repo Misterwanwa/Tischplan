@@ -23,6 +23,14 @@ import { analyzeWeekIngredients, findProductMatch, parseIngredientTextLine } fro
 import { STATS_STORAGE_KEY, EVENT_TYPES, createStatEvent, appendStatEvent, generateRewindReport } from './modules/statistics';
 import { AI_PROVIDERS, DEFAULT_OPENROUTER_MODEL, OPENROUTER_MODEL_PRESETS, isValidOpenRouterModel, readAiConfigFromStorage, resolveAiConfig } from './modules/aiConfig';
 import { storageGetDetailed } from './modules/storageSafety';
+import {
+  ACTIVITY_LEVELS, WEIGHT_GOALS, SEX_OPTIONS, NUTRIENT_GROUPS, NUTRIENT_CATALOG,
+  isNutrientEnabled, getNutrientTarget, calculateDeterministicTargets,
+} from './modules/nutrition';
+import {
+  buildFullBackupPayload, validateBackupPayload, mergeCalorieLogs, mergeWeightLogs,
+  calorieLogsToCsv, csvToCalorieLogs, weightLogsToCsv, csvToWeightLogs, triggerFileDownload,
+} from './modules/dataTransfer';
 
 /* ---------------------------------- Design tokens ---------------------------------- */
 const inputCls = "w-full px-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-1 focus:ring-stone-900 bg-white";
@@ -6158,13 +6166,17 @@ function CookbookTab() {
 /* ---------------------------------- Settings tab ---------------------------------- */
 function SettingsTab() {
   const {
-    settings, updateSettings, profile, recipes,
+    settings, updateSettings, profile, recipes, mealplanIndex, getDayPlan, saveDayPlan, triggerRefresh,
     bookmarksRecipes, bookmarksPages,
     saveBookmarksRecipes, saveBookmarksPages,
     clearBookmarksRecipes, clearBookmarksPages,
     showToast
   } = useApp();
   const [people, setPeople] = useState(settings.people);
+  const [openCalcPerson, setOpenCalcPerson] = useState(null);
+  const [openNutrientsPerson, setOpenNutrientsPerson] = useState(null);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [pendingBackup, setPendingBackup] = useState(null);
   const [cookbookInput, setCookbookInput] = useState('');
   const [cookbookAuthorInput, setCookbookAuthorInput] = useState('');
   const [shelfScanBusy, setShelfScanBusy] = useState(false);
@@ -6281,6 +6293,209 @@ function SettingsTab() {
   }, null, 2);
 
   const savePeople = async () => { await updateSettings({ people }); showToast('Gespeichert'); };
+
+  const updatePersonField = (idx, updater) => {
+    setPeople(prev => prev.map((p, i) => (i === idx ? updater(p) : p)));
+  };
+
+  const applyDeterministicCalc = (idx) => {
+    const p = people[idx];
+    const bp = p.bodyProfile || { sex: 'diverse', age: 30, heightCm: 175, weightKg: 70, activityLevel: 'light', goal: 'maintain' };
+    const calc = calculateDeterministicTargets(bp);
+    updatePersonField(idx, cur => ({
+      ...cur,
+      bodyProfile: { ...bp, lastBmr: calc.bmr },
+      maintenanceKcal: calc.maintenanceKcal,
+      waterTarget: calc.waterTarget,
+      targets: { ...(cur.targets || {}), ...calc.targets },
+    }));
+    showToast(`Ziele berechnet: ${calc.targets.kcal} kcal (Grundumsatz ${calc.bmr} kcal, Bedarf ${calc.maintenanceKcal} kcal)`);
+  };
+
+  const toggleNutrientForPerson = (idx, key, enabled) => {
+    updatePersonField(idx, cur => ({
+      ...cur,
+      enabledNutrients: {
+        ...(cur.enabledNutrients || {}),
+        [key]: enabled,
+      },
+    }));
+  };
+
+  const toggleGroupNutrientsForPerson = (idx, groupId, enabled) => {
+    const keys = NUTRIENT_CATALOG.filter(n => n.group === groupId).map(n => n.key);
+    updatePersonField(idx, cur => {
+      const nextMap = { ...(cur.enabledNutrients || {}) };
+      for (const k of keys) nextMap[k] = enabled;
+      return { ...cur, enabledNutrients: nextMap };
+    });
+  };
+
+  const handleExportJsonBackup = async () => {
+    setTransferBusy(true);
+    try {
+      const mealplans = {};
+      for (const dk of Object.keys(mealplanIndex || {})) {
+        const plan = await getDayPlan(dk);
+        if (plan) mealplans[dk] = plan;
+      }
+      const shoppingItems = await storageGet('shopping_items_v2', true, []);
+      const calorieLogsByPerson = {};
+      const weightLogsByPerson = {};
+      for (let i = 0; i < (settings.people?.length || 2); i++) {
+        calorieLogsByPerson[i] = await storageGet(`calorie_logs_${i}`, true, {}) || {};
+        weightLogsByPerson[i] = await storageGet(`weight_logs_${i}`, true, []) || [];
+      }
+      const payload = buildFullBackupPayload({
+        version: '1.13.0',
+        settings,
+        recipes,
+        mealplanIndex,
+        mealplans,
+        shoppingItems,
+        calorieLogsByPerson,
+        weightLogsByPerson,
+      });
+      triggerFileDownload(`tischplan-backup-${todayKey()}.json`, JSON.stringify(payload, null, 2), 'application/json');
+      showToast('Vollständiges JSON-Backup exportiert!');
+    } catch (e) {
+      console.error(e);
+      showToast('Export fehlgeschlagen: ' + (e.message || 'Fehler'), 'error');
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  const handleExportCaloriesCsv = async () => {
+    setTransferBusy(true);
+    try {
+      const idx = profile?.personIndex ?? 0;
+      const personName = (settings.people?.[idx]?.name || `person${idx + 1}`).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const logs = await storageGet(`calorie_logs_${idx}`, true, {}) || {};
+      const csv = calorieLogsToCsv(logs);
+      triggerFileDownload(`tischplan-kalorien-${personName}-${todayKey()}.csv`, csv, 'text/csv;charset=utf-8');
+      showToast('Kalorientagebuch als CSV exportiert!');
+    } catch (e) {
+      showToast('CSV-Export fehlgeschlagen: ' + (e.message || 'Fehler'), 'error');
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  const handleExportWeightCsv = async () => {
+    setTransferBusy(true);
+    try {
+      const idx = profile?.personIndex ?? 0;
+      const personName = (settings.people?.[idx]?.name || `person${idx + 1}`).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const wLogs = await storageGet(`weight_logs_${idx}`, true, []) || [];
+      const csv = weightLogsToCsv(wLogs);
+      triggerFileDownload(`tischplan-gewicht-${personName}-${todayKey()}.csv`, csv, 'text/csv;charset=utf-8');
+      showToast('Gewichtsverlauf als CSV exportiert!');
+    } catch (e) {
+      showToast('CSV-Export fehlgeschlagen: ' + (e.message || 'Fehler'), 'error');
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  const handleImportFile = async (file) => {
+    if (!file) return;
+    setTransferBusy(true);
+    try {
+      const text = await file.text();
+      if (file.name.toLowerCase().endsWith('.csv')) {
+        const idx = profile?.personIndex ?? 0;
+        const firstLine = text.replace(/^\uFEFF/, '').split(/\r?\n/)[0] || '';
+        if (/gewicht/i.test(firstLine) && !/kcal/i.test(firstLine)) {
+          const incoming = csvToWeightLogs(text);
+          const existing = await storageGet(`weight_logs_${idx}`, true, []) || [];
+          const merged = mergeWeightLogs(existing, incoming);
+          await storageSet(`weight_logs_${idx}`, merged, true);
+          showToast(`${incoming.length} Gewichtseinträge aus CSV importiert!`);
+        } else {
+          const incoming = csvToCalorieLogs(text);
+          const existing = await storageGet(`calorie_logs_${idx}`, true, {}) || {};
+          const merged = mergeCalorieLogs(existing, incoming);
+          await storageSet(`calorie_logs_${idx}`, merged, true);
+          showToast(`${Object.keys(incoming).length} Tage aus Kalorien-CSV importiert!`);
+        }
+        triggerRefresh();
+      } else {
+        const validation = validateBackupPayload(text);
+        if (!validation.valid) {
+          showToast(validation.error, 'error');
+        } else {
+          setPendingBackup(validation);
+        }
+      }
+    } catch (e) {
+      showToast('Import fehlgeschlagen: ' + (e.message || 'Ungültige Datei'), 'error');
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  const executeBackupImport = async (mode = 'merge') => {
+    if (!pendingBackup?.payload?.data) return;
+    setTransferBusy(true);
+    try {
+      const d = pendingBackup.payload.data;
+      if (d.settings && typeof d.settings === 'object') {
+        await updateSettings(d.settings);
+      }
+      if (Array.isArray(d.recipes) && d.recipes.length > 0) {
+        if (mode === 'replace') {
+          await storageSet('recipes', d.recipes, true);
+        } else {
+          const existing = await storageGet('recipes', true, []) || [];
+          const seen = new Set(existing.map(r => r.id));
+          const merged = [...existing, ...d.recipes.filter(r => r && !seen.has(r.id))];
+          await storageSet('recipes', merged, true);
+        }
+      }
+      if (d.mealplans && typeof d.mealplans === 'object') {
+        for (const [dk, plan] of Object.entries(d.mealplans)) {
+          if (plan) await saveDayPlan(dk, plan);
+        }
+      }
+      if (Array.isArray(d.shoppingItems) && d.shoppingItems.length > 0) {
+        if (mode === 'replace') {
+          await storageSet('shopping_items_v2', d.shoppingItems, true);
+        } else {
+          const existing = await storageGet('shopping_items_v2', true, []) || [];
+          const seen = new Set(existing.map(i => i.id));
+          await storageSet('shopping_items_v2', [...existing, ...d.shoppingItems.filter(i => i && !seen.has(i.id))], true);
+        }
+      }
+      if (d.calorieLogsByPerson && typeof d.calorieLogsByPerson === 'object') {
+        for (const [idx, incLogs] of Object.entries(d.calorieLogsByPerson)) {
+          if (mode === 'replace') {
+            await storageSet(`calorie_logs_${idx}`, incLogs || {}, true);
+          } else {
+            const existing = await storageGet(`calorie_logs_${idx}`, true, {}) || {};
+            await storageSet(`calorie_logs_${idx}`, mergeCalorieLogs(existing, incLogs || {}), true);
+          }
+        }
+      }
+      if (d.weightLogsByPerson && typeof d.weightLogsByPerson === 'object') {
+        for (const [idx, incWeights] of Object.entries(d.weightLogsByPerson)) {
+          if (mode === 'replace') {
+            await storageSet(`weight_logs_${idx}`, incWeights || [], true);
+          } else {
+            const existing = await storageGet(`weight_logs_${idx}`, true, []) || [];
+            await storageSet(`weight_logs_${idx}`, mergeWeightLogs(existing, incWeights || []), true);
+          }
+        }
+      }
+      setPendingBackup(null);
+      showToast('Backup erfolgreich importiert! Seite wird aktualisiert...');
+      setTimeout(() => window.location.reload(), 600);
+    } catch (e) {
+      showToast('Backup-Import fehlgeschlagen: ' + (e.message || 'Fehler'), 'error');
+    } finally {
+      setTransferBusy(false);
+    }
+  };
   const handleNotificationToggle = async (enabled) => {
     if (enabled) {
       if ('Notification' in window) {
@@ -6548,6 +6763,149 @@ function SettingsTab() {
                     </div>
                   </div>
                 )}
+
+                {/* Deterministische Zielberechnung (ohne KI) */}
+                <div className="pt-2 border-t border-stone-200/60">
+                  <button
+                    type="button"
+                    onClick={() => setOpenCalcPerson(openCalcPerson === i ? null : i)}
+                    className="w-full flex items-center justify-between text-xs font-mono font-semibold text-stone-700 hover:text-stone-900 py-1"
+                  >
+                    <span>Automatische Zielberechnung (Größe, Gewicht, Alter, Aktivität)</span>
+                    {openCalcPerson === i ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  </button>
+
+                  {openCalcPerson === i && (() => {
+                    const bp = p.bodyProfile || { sex: 'diverse', age: 30, heightCm: 175, weightKg: 70, targetWeightKg: '', activityLevel: 'light', goal: 'maintain' };
+                    const setBp = (patch) => updatePersonField(i, cur => ({ ...cur, bodyProfile: { ...bp, ...patch } }));
+                    return (
+                      <div className="mt-2 p-3 bg-white rounded-lg border border-stone-200 space-y-2.5">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className={labelCls}>Geschlecht</label>
+                            <select value={bp.sex || 'diverse'} onChange={e => setBp({ sex: e.target.value })} className={inputCls + " text-xs mt-1"}>
+                              {SEX_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+                            </select>
+                          </div>
+                          <div>
+                            <label className={labelCls}>Alter (Jahre)</label>
+                            <input type="number" min="10" max="120" value={bp.age ?? 30} onChange={e => setBp({ age: parseInt(e.target.value) || 0 })} className={inputCls + " text-xs font-mono mt-1"} />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Größe (cm)</label>
+                            <input type="number" min="100" max="250" value={bp.heightCm ?? 175} onChange={e => setBp({ heightCm: parseInt(e.target.value) || 0 })} className={inputCls + " text-xs font-mono mt-1"} />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Gewicht (kg)</label>
+                            <input type="number" step="0.1" min="30" max="300" value={bp.weightKg ?? 70} onChange={e => setBp({ weightKg: parseFloat(e.target.value) || 0 })} className={inputCls + " text-xs font-mono mt-1"} />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Zielgewicht (kg)</label>
+                            <input type="number" step="0.1" min="30" max="300" value={bp.targetWeightKg ?? ''} placeholder="optional" onChange={e => setBp({ targetWeightKg: e.target.value === '' ? '' : parseFloat(e.target.value) })} className={inputCls + " text-xs font-mono mt-1"} />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Ziel</label>
+                            <select value={bp.goal || 'maintain'} onChange={e => setBp({ goal: e.target.value })} className={inputCls + " text-xs mt-1"}>
+                              {WEIGHT_GOALS.map(g => <option key={g.id} value={g.id}>{g.label}</option>)}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className={labelCls}>Aktivitätslevel</label>
+                          <select value={bp.activityLevel || 'light'} onChange={e => setBp({ activityLevel: e.target.value })} className={inputCls + " text-xs mt-1"}>
+                            {ACTIVITY_LEVELS.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
+                          </select>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => applyDeterministicCalc(i)}
+                          className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-mono font-semibold uppercase tracking-wide"
+                        >
+                          Kalorien-, Makro- &amp; Mikronährstoffziele berechnen
+                        </button>
+                        <p className="text-[10px] text-stone-400">
+                          Rein deterministische Berechnung nach Mifflin-St Jeor &amp; D-A-CH-Referenzwerten (ohne KI). Danach unten auf „Speichern“ klicken.
+                        </p>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Alle Nährstoffe (Makros, Vitamine & Mineralstoffe) pro Benutzer ein-/ausschalten */}
+                <div className="pt-2 border-t border-stone-200/60">
+                  <button
+                    type="button"
+                    onClick={() => setOpenNutrientsPerson(openNutrientsPerson === i ? null : i)}
+                    className="w-full flex items-center justify-between text-xs font-mono font-semibold text-stone-700 hover:text-stone-900 py-1"
+                  >
+                    <span>
+                      Nährstoffe, Vitamine &amp; Mineralstoffe verwalten ({NUTRIENT_CATALOG.filter(n => isNutrientEnabled(p, n.key)).length}/{NUTRIENT_CATALOG.length} aktiv)
+                    </span>
+                    {openNutrientsPerson === i ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  </button>
+
+                  {openNutrientsPerson === i && (
+                    <div className="mt-2 p-3 bg-white rounded-lg border border-stone-200 space-y-3">
+                      {NUTRIENT_GROUPS.map(group => {
+                        const items = NUTRIENT_CATALOG.filter(n => n.group === group.id);
+                        const allOn = items.every(n => isNutrientEnabled(p, n.key));
+                        return (
+                          <div key={group.id} className="space-y-1.5">
+                            <div className="flex items-center justify-between border-b border-stone-100 pb-1">
+                              <span className="text-[11px] font-mono uppercase font-bold text-stone-600">{group.label}</span>
+                              <button
+                                type="button"
+                                onClick={() => toggleGroupNutrientsForPerson(i, group.id, !allOn)}
+                                className="text-[10px] font-mono text-emerald-700 hover:underline"
+                              >
+                                {allOn ? 'Alle ausschalten' : 'Alle einschalten'}
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {items.map(n => {
+                                const enabled = isNutrientEnabled(p, n.key);
+                                const currentTarget = getNutrientTarget(p, n.key);
+                                return (
+                                  <div key={n.key} className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-xs ${enabled ? 'bg-emerald-50/40 border-emerald-200' : 'bg-stone-50 border-stone-200/70 opacity-75'}`}>
+                                    <label className="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
+                                      <input
+                                        type="checkbox"
+                                        checked={enabled}
+                                        onChange={e => toggleNutrientForPerson(i, n.key, e.target.checked)}
+                                        className="rounded border-stone-300 text-stone-900 focus:ring-stone-900"
+                                      />
+                                      <span className="truncate font-medium text-stone-800">{n.label}</span>
+                                    </label>
+                                    {enabled && (
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <input
+                                          type="number"
+                                          step={n.decimals > 0 ? '0.1' : '1'}
+                                          value={currentTarget}
+                                          onChange={e => {
+                                            const val = parseFloat(e.target.value) || 0;
+                                            updatePersonField(i, cur => ({
+                                              ...cur,
+                                              targets: { ...(cur.targets || {}), [n.key]: val },
+                                            }));
+                                          }}
+                                          className="w-16 px-1.5 py-0.5 rounded border border-stone-300 text-right text-[11px] font-mono bg-white"
+                                        />
+                                        <span className="text-[10px] font-mono text-stone-400 w-7">{n.unit}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 {p.caloriesPin && (
                   <div className="flex items-center justify-between text-xs pt-0.5">
@@ -7254,14 +7612,110 @@ function SettingsTab() {
         </div>
       </div>
 
+      <div className={cardCls}>
+        <div className="text-sm font-semibold mb-2 flex items-center gap-2 font-mono uppercase tracking-wide">
+          <Download size={15} className="text-emerald-600" /> Daten-Export &amp; Import (Backup)
+        </div>
+        <p className="text-xs text-stone-500 mb-3 leading-normal">
+          Sichere alle Daten (Einstellungen, Rezepte, Speisepläne, Einkaufsliste, Kalorientagebuch &amp; Gewichtsverlauf) als JSON-Backup oder exportiere Tagebuch &amp; Gewicht als CSV.
+        </p>
+
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={transferBusy}
+            onClick={handleExportJsonBackup}
+            className={primaryBtnCls}
+          >
+            {transferBusy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+            Vollständiges Backup exportieren (JSON)
+          </button>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={transferBusy}
+              onClick={handleExportCaloriesCsv}
+              className={secondaryBtnCls + " py-2 text-xs font-mono"}
+            >
+              <Download size={13} /> Kalorien-Tagebuch (CSV)
+            </button>
+            <button
+              type="button"
+              disabled={transferBusy}
+              onClick={handleExportWeightCsv}
+              className={secondaryBtnCls + " py-2 text-xs font-mono"}
+            >
+              <Download size={13} /> Gewichtsverlauf (CSV)
+            </button>
+          </div>
+
+          <div className="pt-2 border-t border-stone-100">
+            <label className={secondaryBtnCls + " cursor-pointer py-2 text-xs font-mono"}>
+              {transferBusy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+              Backup (.json) oder CSV importieren
+              <input
+                type="file"
+                accept=".json,.csv"
+                className="hidden"
+                disabled={transferBusy}
+                onChange={e => {
+                  const f = e.target.files?.[0];
+                  if (f) handleImportFile(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+
+          {pendingBackup && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2 text-xs">
+              <div className="font-semibold text-amber-900">
+                Backup erkannt (v{pendingBackup.summary.version})
+              </div>
+              <div className="text-amber-800 font-mono text-[11px] space-y-0.5">
+                <div>• Rezepte: {pendingBackup.summary.recipesCount} · Speiseplan-Tage: {pendingBackup.summary.mealplanDaysCount}</div>
+                <div>• Kalorien-Tage: {pendingBackup.summary.calorieDaysCount} · Gewichtseinträge: {pendingBackup.summary.weightEntriesCount}</div>
+                <div>• Einkaufsliste: {pendingBackup.summary.shoppingItemsCount} Einträge</div>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={transferBusy}
+                  onClick={() => executeBackupImport('merge')}
+                  className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-semibold text-xs"
+                >
+                  Zusammenführen (Merge)
+                </button>
+                <button
+                  type="button"
+                  disabled={transferBusy}
+                  onClick={() => executeBackupImport('replace')}
+                  className="flex-1 py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-mono font-semibold text-xs"
+                >
+                  Überschreiben
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingBackup(null)}
+                  className="py-2 px-3 rounded-lg border border-amber-300 text-amber-900 font-mono text-xs"
+                >
+                  Abbrechen
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
       <div className={cardCls + " bg-stone-50 border-dashed border-stone-300 text-center flex flex-col items-center justify-center p-4"}>
         <div className="text-xs text-stone-400 font-mono uppercase tracking-widest">Programmversion</div>
-        <div className="text-lg font-bold text-stone-800 mt-1">v1.12.2</div>
+        <div className="text-lg font-bold text-stone-800 mt-1">v1.13.0</div>
         <div className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full mt-1.5 border border-emerald-100 uppercase tracking-wider font-mono">
-          Codename: Milchreis 🍚
+          Codename: Nudelauflauf 🍝
         </div>
         <div className="text-[10px] text-stone-450 mt-2 font-mono uppercase leading-normal">
-          Verlauf: v1.0.0 (Apfelkuchen) · v1.1.0 (Brokkoliauflauf) · v1.2.0 (Cacio e Pepe) · v1.3.6 (Dampfnudel) · v1.4.1 (Erbsensuppe) · v1.5.7 (Flammkuchen) · v1.6.0 (Gyros) · v1.7.3 (Hefezopf) · v1.8.22 (Ingwertee) · v1.9.1 (Jägermeister) · v1.10.19 (Kaiserschmarrn) · v1.11.7 (Lebkuchen) · v1.12.2 (Milchreis)
+          Verlauf: v1.0.0 (Apfelkuchen) · v1.1.0 (Brokkoliauflauf) · v1.2.0 (Cacio e Pepe) · v1.3.6 (Dampfnudel) · v1.4.1 (Erbsensuppe) · v1.5.7 (Flammkuchen) · v1.6.0 (Gyros) · v1.7.3 (Hefezopf) · v1.8.22 (Ingwertee) · v1.9.1 (Jägermeister) · v1.10.19 (Kaiserschmarrn) · v1.11.7 (Lebkuchen) · v1.12.2 (Milchreis) · v1.13.0 (Nudelauflauf)
         </div>
       </div>
 

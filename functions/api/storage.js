@@ -18,6 +18,7 @@ const ALLOWED_KEY_PREFIXES = [
   'firefox_bookmarks_pages',
   'calorie_logs_',
   'calorie_streak_',
+  'weight_logs_',
   'app_stats_v1',
 ];
 

@@ -2,10 +2,16 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Flame, Droplets, Plus, Trash2, Camera, Edit3, Check, X,
   ChevronLeft, ChevronRight, Lock, Unlock, Key, RefreshCw, AlertCircle,
-  Coffee, Sun, Moon, Cookie, Award, Sparkles, Loader2, ArrowRight
+  Coffee, Sun, Moon, Cookie, Award, Sparkles, Loader2, ArrowRight,
+  Scale, Search, Globe, MessageSquare, ChevronDown, ChevronUp, TrendingDown, TrendingUp
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { fetchProductByBarcode, calculatePortion, searchBuiltinFoods, BUILTIN_FOODS } from './foodDatabase';
+import { fetchProductByBarcode, calculatePortion, searchBuiltinFoods, searchOpenDatabases, BUILTIN_FOODS } from './foodDatabase';
+import {
+  NUTRIENT_CATALOG, NUTRIENT_GROUPS, NUTRIENT_MAP, EXTRA_NUTRIENT_KEYS,
+  isNutrientEnabled, getNutrientTarget, aggregateDayNutrients,
+  upsertWeightEntry, deleteWeightEntry, getWeightStats, sortWeightLogs,
+} from './modules/nutrition';
 import { calculateStreak, isDayActive } from './modules/streak';
 import { gameDay, hasNormalMeal } from './modules/gamification';
 import GamesHub from './components/GamesHub';
@@ -67,9 +73,12 @@ function CaloriesProfile({
   const [modalMode, setModalMode] = useState(null); // null | 'free' | 'ai' | 'barcode' | 'burned'
   const [activeMealKey, setActiveMealKey] = useState('lunch');
 
-  // Load daily logs and streak from storage
+  // Load daily logs, weight logs and streak from storage
   const storageKey = `calorie_logs_${activePersonIndex}`;
   const streakStorageKey = `calorie_streak_${activePersonIndex}`;
+  const weightStorageKey = `weight_logs_${activePersonIndex}`;
+  const [weightLogs, setWeightLogs] = useState([]);
+  const [showMicrosExpanded, setShowMicrosExpanded] = useState(true);
 
   // Dynamische, lückenlose Streak-Berechnung direkt aus den Tagesdaten
   const streakInfo = useMemo(() => {
@@ -95,10 +104,14 @@ function CaloriesProfile({
     let mounted = true;
     (async () => {
       try {
-        const savedLogs = await storageGet(storageKey, true);
+        const [savedLogs, savedWeights] = await Promise.all([
+          storageGet(storageKey, true),
+          storageGet(weightStorageKey, true),
+        ]);
         if (mounted) {
           logsRef.current = savedLogs || {};
           setDayLogs(logsRef.current);
+          setWeightLogs(sortWeightLogs(savedWeights || []));
           setLogsLoaded(true);
         }
       } catch (e) {
@@ -106,7 +119,21 @@ function CaloriesProfile({
       }
     })();
     return () => { mounted = false; };
-  }, [storageKey]);
+  }, [storageKey, weightStorageKey]);
+
+  const handleSaveWeight = async ({ date, weightKg, note }) => {
+    const next = upsertWeightEntry(weightLogs, { date, weightKg, note });
+    setWeightLogs(next);
+    await storageSet(weightStorageKey, next, true);
+    showToast(`Gewicht (${Number(weightKg).toFixed(1).replace('.', ',')} kg) gespeichert`);
+  };
+
+  const handleDeleteWeight = async (date) => {
+    const next = deleteWeightEntry(weightLogs, date);
+    setWeightLogs(next);
+    await storageSet(weightStorageKey, next, true);
+    showToast('Gewichtseintrag gelöscht');
+  };
 
   // Persistiere Streak-Kennzahlen für externe Auswertungen (z. B. Rewind)
   useEffect(() => {
@@ -147,33 +174,21 @@ function CaloriesProfile({
     setGamesRefresh(value => value + 1);
   };
 
-  // Calculations
+  // Calculations (Makros + Mikronährstoffe)
   const targets = person.targets || { kcal: 2000, protein: 80, carbs: 250, fat: 70 };
   const waterTarget = Number(person.waterTarget) || 2.2;
 
-  const totals = useMemo(() => {
-    let kcal = 0;
-    let protein = 0;
-    let carbs = 0;
-    let fat = 0;
+  const totals = useMemo(() => aggregateDayNutrients(currentDay), [currentDay]);
 
-    const meals = currentDay.meals || {};
-    Object.values(meals).forEach(list => {
-      (list || []).forEach(item => {
-        kcal += Number(item.kcal) || 0;
-        protein += Number(item.protein) || 0;
-        carbs += Number(item.carbs) || 0;
-        fat += Number(item.fat) || 0;
-      });
-    });
-
-    return {
-      kcal: Math.round(kcal),
-      protein: Math.round(protein * 10) / 10,
-      carbs: Math.round(carbs * 10) / 10,
-      fat: Math.round(fat * 10) / 10,
-    };
-  }, [currentDay]);
+  const enabledCoreMacros = useMemo(
+    () => ['carbs', 'protein', 'fat'].filter(k => isNutrientEnabled(person, k)),
+    [person]
+  );
+  const enabledExtraNutrients = useMemo(
+    () => NUTRIENT_CATALOG.filter(n => EXTRA_NUTRIENT_KEYS.includes(n.key) && isNutrientEnabled(person, n.key)),
+    [person]
+  );
+  const showKcal = isNutrientEnabled(person, 'kcal');
 
   const burnedKcal = Number(currentDay.burnedKcal) || 0;
   const remainingKcal = Math.max(0, targets.kcal - totals.kcal + burnedKcal);
@@ -420,8 +435,10 @@ function CaloriesProfile({
         onUpdateSettings={onUpdateSettings} refreshKey={gamesRefresh} />
 
       {/* Main Calorie Overview (Matching Screenshot 1) */}
+      {(showKcal || enabledCoreMacros.length > 0) && (
       <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
         {/* Top 3 Metric Columns with Big Circular Gauge */}
+        {showKcal && (
         <div className="grid grid-cols-3 items-center text-center">
           {/* Left: Gegessen */}
           <div>
@@ -459,52 +476,100 @@ function CaloriesProfile({
             </div>
           </div>
         </div>
+        )}
 
-        {/* Macronutrient Bars (Kohlenhydrate, Eiweiß, Fett - Matching Screenshot 1) */}
-        <div className="grid grid-cols-3 gap-3 mt-6 pt-4 border-t border-stone-100 text-center">
-          {/* Kohlenhydrate */}
-          <div>
-            <div className="text-xs font-semibold text-stone-700 mb-1.5">Kohlenhydrate</div>
-            <div className="w-full bg-stone-200 h-2 rounded-full overflow-hidden">
-              <div
-                className="bg-emerald-600 h-full rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(100, Math.round((totals.carbs / Math.max(1, targets.carbs)) * 100))}%` }}
-              />
-            </div>
-            <div className="text-xs font-mono font-bold text-stone-900 mt-1.5">
-              {Math.round(totals.carbs)} / {targets.carbs} g
-            </div>
-          </div>
-
-          {/* Eiweiß */}
-          <div>
-            <div className="text-xs font-semibold text-stone-700 mb-1.5">Eiweiß</div>
-            <div className="w-full bg-stone-200 h-2 rounded-full overflow-hidden">
-              <div
-                className="bg-emerald-600 h-full rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(100, Math.round((totals.protein / Math.max(1, targets.protein)) * 100))}%` }}
-              />
-            </div>
-            <div className="text-xs font-mono font-bold text-stone-900 mt-1.5">
-              {Math.round(totals.protein)} / {targets.protein} g
-            </div>
-          </div>
-
-          {/* Fett */}
-          <div>
-            <div className="text-xs font-semibold text-stone-700 mb-1.5">Fett</div>
-            <div className="w-full bg-stone-200 h-2 rounded-full overflow-hidden">
-              <div
-                className="bg-emerald-600 h-full rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(100, Math.round((totals.fat / Math.max(1, targets.fat)) * 100))}%` }}
-              />
-            </div>
-            <div className="text-xs font-mono font-bold text-stone-900 mt-1.5">
-              {Math.round(totals.fat)} / {targets.fat} g
-            </div>
-          </div>
+        {/* Macronutrient Bars (nur aktivierte Makros) */}
+        {enabledCoreMacros.length > 0 && (
+        <div className={`grid gap-3 ${showKcal ? 'mt-6 pt-4 border-t border-stone-100' : ''} text-center`}
+          style={{ gridTemplateColumns: `repeat(${enabledCoreMacros.length}, minmax(0, 1fr))` }}>
+          {enabledCoreMacros.map(macroKey => {
+            const def = NUTRIENT_MAP[macroKey];
+            const val = totals[macroKey] || 0;
+            const tgt = getNutrientTarget(person, macroKey);
+            return (
+              <div key={macroKey}>
+                <div className="text-xs font-semibold text-stone-700 mb-1.5">{def.label}</div>
+                <div className="w-full bg-stone-200 h-2 rounded-full overflow-hidden">
+                  <div
+                    className="bg-emerald-600 h-full rounded-full transition-all duration-500"
+                    style={{ width: `${Math.min(100, Math.round((val / Math.max(1, tgt)) * 100))}%` }}
+                  />
+                </div>
+                <div className="text-xs font-mono font-bold text-stone-900 mt-1.5">
+                  {Math.round(val)} / {tgt} {def.unit}
+                </div>
+              </div>
+            );
+          })}
         </div>
+        )}
       </div>
+      )}
+
+      {/* Vitamine, Mineralstoffe & weitere aktivierte Nährstoffe */}
+      {enabledExtraNutrients.length > 0 && (
+        <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setShowMicrosExpanded(v => !v)}
+            className="w-full flex items-center justify-between text-left"
+          >
+            <div>
+              <h3 className="text-sm font-bold text-stone-900">Vitamine, Mineralstoffe &amp; Details</h3>
+              <p className="text-[11px] text-stone-500">{enabledExtraNutrients.length} aktivierte Nährstoffe für {selectedDate === todayKey() ? 'heute' : selectedDate}</p>
+            </div>
+            {showMicrosExpanded ? <ChevronUp size={18} className="text-stone-400" /> : <ChevronDown size={18} className="text-stone-400" />}
+          </button>
+
+          {showMicrosExpanded && (
+            <div className="mt-3 pt-3 border-t border-stone-100 space-y-4">
+              {NUTRIENT_GROUPS.map(group => {
+                const items = enabledExtraNutrients.filter(n => n.group === group.id);
+                if (items.length === 0) return null;
+                return (
+                  <div key={group.id}>
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-stone-400 mb-2">
+                      {group.id === 'macro' ? 'Weitere Makronährstoffe' : group.label}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5">
+                      {items.map(n => {
+                        const val = totals[n.key] || 0;
+                        const tgt = getNutrientTarget(person, n.key);
+                        const pct = tgt > 0 ? Math.round((val / tgt) * 100) : 0;
+                        const barColor = n.isUpperLimit
+                          ? (pct > 100 ? 'bg-rose-500' : pct > 80 ? 'bg-amber-500' : 'bg-emerald-500')
+                          : (pct >= 100 ? 'bg-emerald-600' : pct >= 50 ? 'bg-emerald-400' : 'bg-sky-400');
+                        return (
+                          <div key={n.key}>
+                            <div className="flex items-center justify-between text-xs mb-1">
+                              <span className="font-medium text-stone-700 truncate pr-2">{n.label}</span>
+                              <span className="font-mono text-[11px] text-stone-600 shrink-0">
+                                <strong>{val.toLocaleString('de-DE')}</strong> / {tgt.toLocaleString('de-DE')} {n.unit} ({pct}%)
+                              </span>
+                            </div>
+                            <div className="w-full bg-stone-100 h-1.5 rounded-full overflow-hidden">
+                              <div className={`h-full rounded-full transition-all duration-500 ${barColor}`} style={{ width: `${Math.min(100, pct)}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Gewichtsverlauf */}
+      <WeightTrackerCard
+        weightLogs={weightLogs}
+        selectedDate={selectedDate}
+        targetWeightKg={person.bodyProfile?.targetWeightKg || null}
+        onSaveWeight={handleSaveWeight}
+        onDeleteWeight={handleDeleteWeight}
+      />
 
       {/* Water Tracker (Matching Screenshot 2) */}
       <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
@@ -593,7 +658,7 @@ function CaloriesProfile({
           }}
           className="w-full py-3.5 px-4 bg-stone-900 hover:bg-stone-800 text-white rounded-2xl shadow-lg flex items-center justify-center gap-2 font-mono uppercase tracking-wide text-xs font-bold transition-all active:scale-[0.99]"
         >
-          <Plus size={18} /> Mahlzeit erfassen (Freifeld, KI-Erfassung, KI-Foto, Barcode)
+          <Plus size={18} /> Mahlzeit erfassen (Suche, KI-Text, KI-Plan, KI-Foto, Barcode)
         </button>
       </div>
 
@@ -741,6 +806,7 @@ function CaloriesProfile({
           recipes={recipes}
           mealplanIndex={mealplanIndex}
           settings={settings}
+          person={person}
           getDayPlan={getDayPlan}
           storageGet={storageGet}
         />
@@ -821,10 +887,11 @@ function MealEntryModal({
   recipes = [],
   mealplanIndex = {},
   settings = {},
+  person = {},
   getDayPlan,
   storageGet,
 }) {
-  const [tab, setTab] = useState(initialMode || 'free'); // 'free' | 'ai_day' | 'ai' | 'barcode'
+  const [tab, setTab] = useState(initialMode || 'free'); // 'free' | 'ai_text' | 'ai_day' | 'ai' | 'barcode'
   const [mealKey, setMealKey] = useState(activeMealKey || 'lunch');
 
   // Form Fields
@@ -833,10 +900,29 @@ function MealEntryModal({
   const [protein, setProtein] = useState('');
   const [carbs, setCarbs] = useState('');
   const [fat, setFat] = useState('');
+  const [micros, setMicros] = useState({});
+  const [showMicroInputs, setShowMicroInputs] = useState(false);
   const [portionGrams, setPortionGrams] = useState('');
   const [selectedFoodRef, setSelectedFoodRef] = useState(null);
   const [isAiEstimate, setIsAiEstimate] = useState(false);
   const [isVegetable, setIsVegetable] = useState(false);
+
+  // Offene Datenbanken (BLS, Open Food Facts, USDA)
+  const [dbSource, setDbSource] = useState('all'); // 'all' | 'bls' | 'off' | 'usda'
+  const [onlineResults, setOnlineResults] = useState([]);
+  const [onlineLoading, setOnlineLoading] = useState(false);
+  const [onlineWarnings, setOnlineWarnings] = useState([]);
+
+  // KI-Freitext-Beschreibung
+  const [aiFreeText, setAiFreeText] = useState('');
+  const [aiFreeLoading, setAiFreeLoading] = useState(false);
+  const [aiFreeError, setAiFreeError] = useState('');
+  const [aiFreeItems, setAiFreeItems] = useState([]);
+
+  const enabledExtraNutrients = useMemo(
+    () => NUTRIENT_CATALOG.filter(n => EXTRA_NUTRIENT_KEYS.includes(n.key) && isNutrientEnabled(person, n.key)),
+    [person]
+  );
 
   // Suggestions for Freifeld
   const [searchQuery, setSearchQuery] = useState('');
@@ -1149,7 +1235,7 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
       });
     }
 
-    // 3. Fallback to built-in food database if query >= 2 chars
+    // 3. Fallback to built-in BLS food database if query >= 2 chars
     if (q.length >= 2) {
       const builtin = searchBuiltinFoods(q);
       return builtin.slice(0, 8).map(b => ({
@@ -1157,12 +1243,137 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
         id: `builtin_${b.id}`,
         name: b.name,
         subtitle: `${b.per100g.kcal} kcal/100g`,
-        badge: 'Datenbank',
+        badge: 'BLS',
         builtinFood: b,
       }));
     }
 
     return [];
+  };
+
+  const applyFoodReference = (food, overrideName = null) => {
+    const grams = food.defaultGrams || 100;
+    const p = calculatePortion(food.per100g, grams);
+    setSelectedFoodRef(food);
+    setName(overrideName || food.name);
+    setPortionGrams(grams);
+    setKcal(p.kcal);
+    setProtein(p.protein);
+    setCarbs(p.carbs);
+    setFat(p.fat);
+    setMicros(p.micros || {});
+    setIsAiEstimate(false);
+  };
+
+  const handleOpenDbSearch = async () => {
+    const q = (name || '').trim();
+    if (q.length < 2) return;
+    setOnlineLoading(true);
+    setOnlineWarnings([]);
+    setOnlineResults([]);
+    setSuggestions([]);
+    try {
+      const blsHits = (dbSource === 'all' || dbSource === 'bls') ? searchBuiltinFoods(q) : [];
+      if (dbSource === 'bls') {
+        setOnlineResults(blsHits);
+      } else {
+        const remote = await searchOpenDatabases(q, { source: dbSource });
+        setOnlineResults([...blsHits.slice(0, 4), ...(remote.results || [])]);
+        setOnlineWarnings(remote.warnings || []);
+      }
+    } catch (err) {
+      setOnlineWarnings([err.message || 'Suche fehlgeschlagen']);
+    } finally {
+      setOnlineLoading(false);
+    }
+  };
+
+  const handleAiFreeTextSubmit = async () => {
+    const desc = aiFreeText.trim();
+    if (!desc) return;
+    setAiFreeLoading(true);
+    setAiFreeError('');
+    setAiFreeItems([]);
+
+    try {
+      const prompt = `Du bist ein präziser Ernährungsberater und Kalorien-Tracker.
+Der Nutzer beschreibt frei, was er gegessen oder getrunken hat:
+"${desc}"
+
+Standard-Mahlzeit (falls im Text keine Tageszeit genannt wird): "${mealKey}".
+Zerlege die Beschreibung in einzelne, sinnvolle Lebensmittel- oder Gericht-Einträge.
+Ermittle für jeden Eintrag realistische Portionsgrößen (in Gramm oder Stück), Kalorien (kcal), Makronährstoffe (protein, carbs, fat in g) sowie geschätzte wichtige Mikronährstoffe (micros: fiber, sugar, salt in g; vitaminC, calcium, iron, magnesium, potassium, zinc, sodium in mg; vitaminA, vitaminB12, vitaminD, vitaminK, folate, iodine in µg – nur relevante positive Werte).
+
+Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im Format:
+{
+  "items": [
+    {
+      "mealKey": "breakfast" oder "lunch" oder "dinner" oder "snack",
+      "name": "Bezeichnung",
+      "portionGrams": "z. B. 100g oder 1 Stück",
+      "kcal": 210,
+      "protein": 7.5,
+      "carbs": 39,
+      "fat": 1.5,
+      "isVegetable": false,
+      "micros": { "fiber": 7.5, "iron": 2.1, "magnesium": 52 }
+    }
+  ]
+}`;
+
+      const res = await callAI(prompt, false);
+      const rawItems = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.meals) ? res.meals : []);
+      if (rawItems.length === 0) {
+        throw new Error('Die KI konnte keine Mahlzeiten aus dem Text erkennen.');
+      }
+
+      const parsedItems = rawItems.map((m, idx) => {
+        const mk = ['breakfast', 'lunch', 'dinner', 'snack'].includes(m.mealKey) ? m.mealKey : mealKey;
+        const cleanMicros = {};
+        if (m.micros && typeof m.micros === 'object') {
+          for (const k of EXTRA_NUTRIENT_KEYS) {
+            const v = Number(m.micros[k]);
+            if (Number.isFinite(v) && v > 0) {
+              const dec = NUTRIENT_MAP[k]?.decimals ?? 1;
+              cleanMicros[k] = Math.round(v * 10 ** dec) / 10 ** dec;
+            }
+          }
+        }
+        return {
+          id: Date.now().toString(36) + '_' + idx + '_' + Math.random().toString(36).slice(2, 5),
+          selected: true,
+          mealKey: mk,
+          name: String(m.name || 'Mahlzeit').trim(),
+          portionGrams: m.portionGrams ? String(m.portionGrams) : '1 Portion',
+          kcal: Math.max(0, Math.round(Number(m.kcal) || 0)),
+          protein: Math.max(0, Math.round((Number(m.protein) || 0) * 10) / 10),
+          carbs: Math.max(0, Math.round((Number(m.carbs) || 0) * 10) / 10),
+          fat: Math.max(0, Math.round((Number(m.fat) || 0) * 10) / 10),
+          isVegetable: Boolean(m.isVegetable),
+          isAiEstimate: true,
+          micros: cleanMicros,
+          addedAt: new Date().toISOString(),
+        };
+      });
+      setAiFreeItems(parsedItems);
+    } catch (err) {
+      console.error('KI-Freitext-Analyse fehlgeschlagen:', err);
+      setAiFreeError(err.message || 'Fehler bei der KI-Textanalyse. Bitte erneut versuchen.');
+    } finally {
+      setAiFreeLoading(false);
+    }
+  };
+
+  const handleSaveAiFreeItems = () => {
+    const chosen = aiFreeItems.filter(it => it.selected);
+    if (chosen.length === 0) return;
+    const batch = {};
+    for (const it of chosen) {
+      const { selected, mealKey: mk, ...clean } = it;
+      if (!batch[mk]) batch[mk] = [];
+      batch[mk].push(clean);
+    }
+    onSaveBatch(batch);
   };
 
   // Handle Autocomplete
@@ -1194,19 +1405,12 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
         setFat('');
       }
     } else if (s.builtinFood) {
-      const food = s.builtinFood;
-      setSelectedFoodRef(food);
-      setName(s.name || food.name);
-      setPortionGrams(food.defaultGrams || 100);
-      const p = calculatePortion(food.per100g, food.defaultGrams || 100);
-      setKcal(p.kcal);
-      setProtein(p.protein);
-      setCarbs(p.carbs);
-      setFat(p.fat);
+      applyFoodReference(s.builtinFood, s.name || s.builtinFood.name);
     } else {
       setName(s.name);
       setSelectedFoodRef(null);
       setPortionGrams('');
+      setMicros({});
     }
     setSuggestions([]);
   };
@@ -1219,6 +1423,7 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
       setProtein(p.protein);
       setCarbs(p.carbs);
       setFat(p.fat);
+      setMicros(p.micros || {});
     }
   };
 
@@ -1369,13 +1574,7 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
     try {
       const prod = await fetchProductByBarcode(code);
       setScannedProduct(prod);
-      setSelectedFoodRef(prod);
-      setName(prod.name);
-      setPortionGrams(100);
-      setKcal(prod.per100g.kcal);
-      setProtein(prod.per100g.protein);
-      setCarbs(prod.per100g.carbs);
-      setFat(prod.per100g.fat);
+      applyFoodReference(prod);
       if (scannerActive) stopScanner();
     } catch (err) {
       setBarcodeError(err.message || 'Produkt nicht gefunden.');
@@ -1428,6 +1627,11 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
 
   const handleSave = () => {
     if (!name.trim()) return;
+    const cleanMicros = {};
+    for (const [k, v] of Object.entries(micros || {})) {
+      const num = Number(v);
+      if (Number.isFinite(num) && num > 0) cleanMicros[k] = num;
+    }
     onSave({
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       name: name.trim(),
@@ -1435,6 +1639,7 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
       protein: Number(protein) || 0,
       carbs: Number(carbs) || 0,
       fat: Number(fat) || 0,
+      ...(Object.keys(cleanMicros).length > 0 ? { micros: cleanMicros } : {}),
       portionGrams: portionGrams ? String(portionGrams) : null,
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       isAiEstimate: isAiEstimate || false,
@@ -1457,39 +1662,47 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
           </button>
         </div>
 
-        {/* 4 Tabs: Freifeld, KI-Erfassung, KI-Foto, Barcode */}
-        <div className="grid grid-cols-4 border-b border-stone-200 bg-stone-50 text-[11px] sm:text-xs font-mono">
+        {/* 5 Tabs: Freifeld, KI-Text, KI-Plan, KI-Foto, Barcode */}
+        <div className="grid grid-cols-5 border-b border-stone-200 bg-stone-50 text-[10px] sm:text-[11px] font-mono">
           <button
             onClick={() => { stopScanner(); setTab('free'); }}
-            className={`py-3 flex items-center justify-center gap-1 font-semibold transition-colors ${
+            className={`py-2.5 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 font-semibold transition-colors ${
               tab === 'free' ? 'bg-white text-stone-900 border-b-2 border-stone-900' : 'text-stone-500 hover:text-stone-900'
             }`}
           >
-            <Edit3 size={14} /> Freifeld
+            <Edit3 size={13} /> Suche
+          </button>
+          <button
+            onClick={() => { stopScanner(); setTab('ai_text'); }}
+            className={`py-2.5 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 font-semibold transition-colors ${
+              tab === 'ai_text' ? 'bg-white text-violet-700 border-b-2 border-violet-600' : 'text-stone-500 hover:text-stone-900'
+            }`}
+          >
+            <MessageSquare size={13} className="text-violet-500" /> KI-Text
           </button>
           <button
             onClick={() => { stopScanner(); setTab('ai_day'); }}
-            className={`py-3 flex items-center justify-center gap-1 font-semibold transition-colors ${
+            className={`py-2.5 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 font-semibold transition-colors ${
               tab === 'ai_day' ? 'bg-white text-amber-700 border-b-2 border-amber-600' : 'text-stone-500 hover:text-stone-900'
             }`}
           >
-            <Sparkles size={14} className="text-amber-500" /> KI-Erfassung
+            <Sparkles size={13} className="text-amber-500" /> KI-Plan
           </button>
           <button
             onClick={() => { stopScanner(); setTab('ai'); }}
-            className={`py-3 flex items-center justify-center gap-1 font-semibold transition-colors ${
+            className={`py-2.5 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 font-semibold transition-colors ${
               tab === 'ai' ? 'bg-white text-emerald-700 border-b-2 border-emerald-600' : 'text-stone-500 hover:text-stone-900'
             }`}
           >
-            <Camera size={14} /> KI-Foto
+            <Camera size={13} /> KI-Foto
           </button>
           <button
             onClick={() => setTab('barcode')}
-            className={`py-3 flex items-center justify-center gap-1 font-semibold transition-colors ${
+            className={`py-2.5 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 font-semibold transition-colors ${
               tab === 'barcode' ? 'bg-white text-stone-900 border-b-2 border-stone-900' : 'text-stone-500 hover:text-stone-900'
             }`}
           >
-            <BarcodeIcon size={14} /> Barcode
+            <BarcodeIcon size={13} /> Barcode
           </button>
         </div>
 
@@ -1518,6 +1731,96 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* TAB: KI-TEXT (Freitext-Beschreibung einer Mahlzeit) */}
+          {tab === 'ai_text' && (
+            <div className="space-y-3.5">
+              <div className="bg-violet-50/70 border border-violet-200/80 rounded-xl p-3 text-xs text-violet-950 space-y-1">
+                <div className="font-semibold flex items-center gap-1.5 text-violet-800">
+                  <MessageSquare size={14} className="text-violet-600 shrink-0" />
+                  <span>Freitext-Beschreibung per KI erfassen</span>
+                </div>
+                <p className="text-violet-800/80 leading-relaxed">
+                  Beschreibe einfach in eigenen Worten, was du gegessen oder getrunken hast. Die KI zerlegt den Text in einzelne Einträge mit Kalorien, Makros und Mikronährstoffen.
+                </p>
+              </div>
+
+              <div>
+                <label className={labelCls}>Was hast du gegessen?</label>
+                <textarea
+                  value={aiFreeText}
+                  onChange={e => setAiFreeText(e.target.value)}
+                  rows={3}
+                  placeholder="z. B. 2 Scheiben Vollkornbrot mit 30g Gouda, 1 gekochtes Ei, 1 Apfel und 1 Cappuccino mit Hafermilch..."
+                  className={inputCls + " mt-1 text-xs"}
+                />
+              </div>
+
+              {aiFreeError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0 text-rose-500" />
+                  <span>{aiFreeError}</span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={aiFreeLoading || !aiFreeText.trim()}
+                onClick={handleAiFreeTextSubmit}
+                className="w-full py-3 bg-violet-700 hover:bg-violet-800 text-white rounded-xl font-mono text-xs font-bold uppercase tracking-wider disabled:opacity-40 transition-all flex items-center justify-center gap-2 active:scale-[0.99]"
+              >
+                {aiFreeLoading ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" />
+                    <span>KI analysiert Beschreibung...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={15} />
+                    <span>Per KI analysieren</span>
+                  </>
+                )}
+              </button>
+
+              {aiFreeItems.length > 0 && (
+                <div className="space-y-2 border-t border-stone-200 pt-3">
+                  <div className="text-xs font-semibold text-stone-800 font-mono uppercase tracking-wide">
+                    Erkannte Einträge ({aiFreeItems.filter(i => i.selected).length}/{aiFreeItems.length}):
+                  </div>
+                  <div className="space-y-1.5 max-h-52 overflow-y-auto">
+                    {aiFreeItems.map(it => (
+                      <label key={it.id} className={`p-2.5 rounded-xl border text-xs flex items-center gap-2.5 cursor-pointer ${it.selected ? 'bg-emerald-50/70 border-emerald-200' : 'bg-stone-50 border-stone-200 opacity-60'}`}>
+                        <input
+                          type="checkbox"
+                          checked={it.selected}
+                          onChange={e => setAiFreeItems(prev => prev.map(x => x.id === it.id ? { ...x, selected: e.target.checked } : x))}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <span className="font-semibold text-stone-900 block truncate">{it.name}</span>
+                          <span className="text-[10px] text-stone-500 font-mono">
+                            {it.mealKey === 'breakfast' ? 'Frühstück' : it.mealKey === 'lunch' ? 'Mittag' : it.mealKey === 'dinner' ? 'Abend' : 'Snack'} · {it.portionGrams}
+                            {Object.keys(it.micros || {}).length > 0 ? ` · ${Object.keys(it.micros).length} Mikros` : ''}
+                          </span>
+                        </div>
+                        <div className="text-right font-mono text-[11px] text-stone-800 shrink-0">
+                          <div className="font-bold">{it.kcal} kcal</div>
+                          <div className="text-[10px] text-stone-500">E:{it.protein} K:{it.carbs} F:{it.fat}</div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={aiFreeItems.filter(i => i.selected).length === 0}
+                    onClick={handleSaveAiFreeItems}
+                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold font-mono text-xs uppercase tracking-wide shadow transition-all flex items-center justify-center gap-1.5 disabled:opacity-40"
+                  >
+                    <Check size={16} /> Ausgewählte eintragen
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1732,6 +2035,86 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
                     ))}
                   </div>
                 )}
+                {/* Offene Datenbanken durchsuchen (BLS, Open Food Facts, USDA) */}
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {[
+                    { id: 'all', label: 'Alle DBs' },
+                    { id: 'bls', label: 'BLS' },
+                    { id: 'off', label: 'Open Food Facts' },
+                    { id: 'usda', label: 'USDA' },
+                  ].map(src => (
+                    <button
+                      key={src.id}
+                      type="button"
+                      onClick={() => setDbSource(src.id)}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono border transition-colors ${
+                        dbSource === src.id
+                          ? 'bg-stone-900 text-white border-stone-900'
+                          : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                      }`}
+                    >
+                      {src.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={onlineLoading || (name || '').trim().length < 2}
+                    onClick={handleOpenDbSearch}
+                    className="ml-auto px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-mono font-semibold flex items-center gap-1 disabled:opacity-40"
+                  >
+                    {onlineLoading ? <Loader2 size={12} className="animate-spin" /> : <Globe size={12} />}
+                    DB-Suche
+                  </button>
+                </div>
+
+                {onlineWarnings.length > 0 && (
+                  <div className="mt-2 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                    {onlineWarnings.join(' · ')}
+                  </div>
+                )}
+
+                {onlineResults.length > 0 && (
+                  <div className="mt-2 bg-stone-50 rounded-xl border border-stone-200 divide-y divide-stone-100 max-h-52 overflow-y-auto">
+                    <div className="px-2.5 py-1.5 flex items-center justify-between text-[10px] font-mono uppercase text-stone-500">
+                      <span>Datenbank-Treffer ({onlineResults.length})</span>
+                      <button type="button" onClick={() => setOnlineResults([])} className="hover:text-stone-900">Schließen</button>
+                    </div>
+                    {onlineResults.map(food => {
+                      const microCount = Object.keys(food.per100g?.micros || {}).length;
+                      return (
+                        <button
+                          key={food.id}
+                          type="button"
+                          onClick={() => {
+                            applyFoodReference(food);
+                            setOnlineResults([]);
+                          }}
+                          className="w-full text-left p-2.5 hover:bg-white transition-colors flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase shrink-0 ${
+                                food.source === 'BLS' ? 'bg-amber-100 text-amber-800' :
+                                food.source === 'USDA' ? 'bg-sky-100 text-sky-800' :
+                                'bg-emerald-100 text-emerald-800'
+                              }`}>
+                                {food.source || 'DB'}
+                              </span>
+                              <span className="font-medium text-stone-900 truncate">{food.name}</span>
+                            </div>
+                            <div className="text-[10px] text-stone-500 font-mono mt-0.5">
+                              E:{food.per100g.protein}g · K:{food.per100g.carbs}g · F:{food.per100g.fat}g
+                              {microCount > 0 ? ` · +${microCount} Mikros` : ''}
+                            </div>
+                          </div>
+                          <span className="font-mono font-bold text-stone-700 shrink-0 text-[11px]">
+                            {food.per100g.kcal} kcal
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {selectedFoodRef && (
@@ -1836,6 +2219,44 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
                   <span className="text-[9px] font-mono text-stone-400 block text-center mt-0.5">g</span>
                 </div>
               </div>
+
+              {/* Aktivierte Vitamine & Mineralstoffe (optional bearbeitbar) */}
+              {enabledExtraNutrients.length > 0 && (
+                <div className="pt-2 border-t border-stone-100">
+                  <button
+                    type="button"
+                    onClick={() => setShowMicroInputs(v => !v)}
+                    className="w-full flex items-center justify-between text-xs font-mono text-stone-600 hover:text-stone-900 py-1"
+                  >
+                    <span>
+                      Vitamine &amp; Mineralstoffe ({Object.keys(micros || {}).filter(k => Number(micros[k]) > 0).length} Werte)
+                    </span>
+                    {showMicroInputs ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  </button>
+                  {showMicroInputs && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-2">
+                      {enabledExtraNutrients.map(n => (
+                        <div key={n.key}>
+                          <label className="text-[10px] font-mono text-stone-500 block truncate" title={n.label}>
+                            {n.shortLabel} ({n.unit})
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={micros[n.key] ?? ''}
+                            onChange={e => {
+                              const v = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                              setMicros(prev => ({ ...prev, [n.key]: v }));
+                            }}
+                            placeholder="0"
+                            className="w-full px-2 py-1 rounded-lg border border-stone-200 text-xs font-mono text-stone-900 bg-white focus:outline-none focus:ring-1 focus:ring-stone-900"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2019,7 +2440,7 @@ Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt im folgenden Format:
           )}
         </div>
 
-        {tab !== 'ai_day' ? (
+        {tab !== 'ai_day' && tab !== 'ai_text' ? (
           <>
             <label className="flex items-start gap-2 px-5 py-3 text-xs text-emerald-900 border-t border-stone-100">
               <input type="checkbox" checked={isVegetable} onChange={event => setIsVegetable(event.target.checked)} />
@@ -2094,6 +2515,202 @@ function BurnedCaloriesModal({ currentBurned, onClose, onSave }) {
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/* ---------------------------------- Weight Tracker Card (Gewichtsverlauf) ---------------------------------- */
+function WeightTrackerCard({ weightLogs = [], selectedDate, targetWeightKg, onSaveWeight, onDeleteWeight }) {
+  const [expanded, setExpanded] = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const [dateInput, setDateInput] = useState(selectedDate || todayKey());
+  const [weightInput, setWeightInput] = useState('');
+  const [noteInput, setNoteInput] = useState('');
+
+  useEffect(() => {
+    setDateInput(selectedDate || todayKey());
+  }, [selectedDate]);
+
+  const sorted = useMemo(() => sortWeightLogs(weightLogs), [weightLogs]);
+  const stats = useMemo(() => getWeightStats(sorted, targetWeightKg), [sorted, targetWeightKg]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const num = Number(String(weightInput).replace(',', '.'));
+    if (!Number.isFinite(num) || num <= 0 || num > 400) return;
+    await onSaveWeight({ date: dateInput, weightKg: num, note: noteInput });
+    setWeightInput('');
+    setNoteInput('');
+    setShowForm(false);
+  };
+
+  // Kompaktes SVG-Linienchart (letzte 20 Einträge)
+  const chartPoints = useMemo(() => {
+    const recent = sorted.slice(-20);
+    if (recent.length < 2) return null;
+    const weights = recent.map(e => e.weightKg);
+    const minW = Math.min(...weights);
+    const maxW = Math.max(...weights);
+    const span = Math.max(0.5, maxW - minW);
+    const w = 280;
+    const h = 64;
+    const padX = 8;
+    const padY = 8;
+    const coords = recent.map((e, i) => {
+      const x = padX + (i / (recent.length - 1)) * (w - padX * 2);
+      const y = h - padY - ((e.weightKg - minW) / span) * (h - padY * 2);
+      return { x, y, ...e };
+    });
+    const polyline = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+    return { w, h, coords, polyline, minW, maxW };
+  }, [sorted]);
+
+  return (
+    <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-sm space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-stone-100 text-stone-700 flex items-center justify-center">
+            <Scale size={18} />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-stone-900">Gewichtsverlauf</h3>
+            {stats.latest ? (
+              <div className="flex items-center gap-2 text-xs text-stone-500 font-mono">
+                <strong className="text-stone-900 text-sm">
+                  {stats.latest.weightKg.toFixed(1).replace('.', ',')} kg
+                </strong>
+                {stats.deltaTotal !== null && stats.count >= 2 && (
+                  <span className={`inline-flex items-center gap-0.5 text-[11px] font-semibold ${stats.deltaTotal <= 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    {stats.deltaTotal <= 0 ? <TrendingDown size={12} /> : <TrendingUp size={12} />}
+                    {stats.deltaTotal > 0 ? '+' : ''}{stats.deltaTotal.toFixed(1).replace('.', ',')} kg
+                  </span>
+                )}
+                {stats.toTarget !== null && (
+                  <span className="text-[11px] text-stone-400">
+                    (Ziel: {Number(targetWeightKg).toFixed(1).replace('.', ',')} kg)
+                  </span>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-stone-400">Noch kein Gewicht protokolliert</p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowForm(v => !v)}
+            className="px-2.5 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-mono font-semibold flex items-center gap-1"
+          >
+            <Plus size={13} /> Eintragen
+          </button>
+          {sorted.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setExpanded(v => !v)}
+              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 hover:bg-stone-100"
+              title="Verlauf anzeigen"
+            >
+              {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {showForm && (
+        <form onSubmit={handleSubmit} className="p-3 bg-stone-50 rounded-xl border border-stone-200 space-y-2.5">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={labelCls}>Datum</label>
+              <input
+                type="date"
+                value={dateInput}
+                onChange={e => setDateInput(e.target.value)}
+                required
+                className={inputCls + " mt-1 text-xs font-mono"}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Gewicht (kg)</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={weightInput}
+                onChange={e => setWeightInput(e.target.value.replace(/[^0-9.,]/g, ''))}
+                placeholder={stats.latest ? String(stats.latest.weightKg) : '75,0'}
+                required
+                className={inputCls + " mt-1 text-xs font-mono font-bold"}
+              />
+            </div>
+          </div>
+          <div>
+            <label className={labelCls}>Notiz (optional)</label>
+            <input
+              type="text"
+              value={noteInput}
+              onChange={e => setNoteInput(e.target.value)}
+              placeholder="z. B. morgens nüchtern"
+              className={inputCls + " mt-1 text-xs"}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowForm(false)} className="px-3 py-1.5 text-xs font-mono text-stone-500">
+              Abbrechen
+            </button>
+            <button type="submit" className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-mono font-semibold">
+              Speichern
+            </button>
+          </div>
+        </form>
+      )}
+
+      {chartPoints && (
+        <div className="pt-1">
+          <svg viewBox={`0 0 ${chartPoints.w} ${chartPoints.h}`} className="w-full h-16 overflow-visible">
+            <polyline
+              fill="none"
+              stroke="#059669"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={chartPoints.polyline}
+            />
+            {chartPoints.coords.map(pt => (
+              <circle key={pt.date} cx={pt.x} cy={pt.y} r="2.8" fill="#059669">
+                <title>{pt.date}: {pt.weightKg} kg</title>
+              </circle>
+            ))}
+          </svg>
+          <div className="flex justify-between text-[10px] font-mono text-stone-400 mt-0.5">
+            <span>Min: {stats.min.toFixed(1).replace('.', ',')} kg</span>
+            <span>{stats.count} Einträge</span>
+            <span>Max: {stats.max.toFixed(1).replace('.', ',')} kg</span>
+          </div>
+        </div>
+      )}
+
+      {expanded && sorted.length > 0 && (
+        <div className="border-t border-stone-100 pt-2 divide-y divide-stone-100 max-h-48 overflow-y-auto">
+          {[...sorted].reverse().map(entry => (
+            <div key={entry.date} className="py-1.5 flex items-center justify-between text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-mono text-stone-400">{entry.date}</span>
+                <span className="font-mono font-bold text-stone-900">{entry.weightKg.toFixed(1).replace('.', ',')} kg</span>
+                {entry.note && <span className="text-stone-500 truncate">· {entry.note}</span>}
+              </div>
+              <button
+                type="button"
+                onClick={() => onDeleteWeight(entry.date)}
+                className="text-stone-300 hover:text-rose-600 p-1"
+                title="Eintrag löschen"
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

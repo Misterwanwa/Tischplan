@@ -1,7 +1,11 @@
-// foodDatabase.js – Open Food Facts API & Integrierte Nährwert-Referenzdatenbank
+// foodDatabase.js – Open Food Facts, USDA FoodData Central & BLS-Referenzdatenbank
+
+import { parseOpenFoodFactsProduct } from './modules/foodParsers.js';
+import { scaleNutrients } from './modules/nutrition.js';
+import { BLS_MICROS_BY_ID } from './modules/blsMicronutrients.js';
 
 /**
- * Ruft Produkt- und Nährwertdaten per Barcode aus der Open Food Facts API ab.
+ * Ruft Produkt- und Nährwertdaten (inkl. Mikronährstoffe) per Barcode aus der Open Food Facts API ab.
  * Open Food Facts ist weltweit kostenlos, Open-Source und erfordert keinen API-Key.
  */
 export async function fetchProductByBarcode(barcode) {
@@ -14,7 +18,7 @@ export async function fetchProductByBarcode(barcode) {
   try {
     const url = `https://world.openfoodfacts.org/api/v0/product/${cleanCode}.json`;
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'TischplanApp/1.9 (kevin@local)' },
+      headers: { 'User-Agent': 'TischplanApp/1.13 (https://tischplan.pages.dev)' },
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
@@ -28,33 +32,9 @@ export async function fetchProductByBarcode(barcode) {
       throw new Error('Produkt nicht in der Datenbank gefunden.');
     }
 
-    const p = data.product;
-    const nutriments = p.nutriments || {};
-
-    // Kalorien ermitteln (kcal bevorzugt, sonst kJ umrechnen)
-    let kcal = nutriments['energy-kcal_100g'];
-    if (kcal === undefined || kcal === null) {
-      const kj = nutriments['energy_100g'];
-      if (kj) kcal = Math.round(Number(kj) / 4.184);
-    }
-    kcal = kcal ? Math.round(Number(kcal)) : 0;
-
-    const protein = roundOne(nutriments['proteins_100g'] ?? 0);
-    const carbs = roundOne(nutriments['carbohydrates_100g'] ?? 0);
-    const fat = roundOne(nutriments['fat_100g'] ?? 0);
-
-    const name = p.product_name_de || p.product_name || p.generic_name_de || p.generic_name || 'Produkt #' + cleanCode;
-    const brand = p.brands ? p.brands.split(',')[0].trim() : '';
-    const serving = p.serving_size || '100g';
-
-    return {
-      barcode: cleanCode,
-      name: brand ? `${brand} ${name}` : name,
-      brand,
-      serving,
-      per100g: { kcal, protein, carbs, fat },
-      imageUrl: p.image_front_small_url || p.image_url || null,
-    };
+    const parsed = parseOpenFoodFactsProduct(data.product, cleanCode);
+    if (!parsed) throw new Error('Produktdaten konnten nicht gelesen werden.');
+    return parsed;
   } catch (err) {
     clearTimeout(timeoutId);
     if (err.name === 'AbortError') {
@@ -64,22 +44,59 @@ export async function fetchProductByBarcode(barcode) {
   }
 }
 
-function roundOne(n) {
-  const num = Number(n);
-  return isNaN(num) ? 0 : Math.round(num * 10) / 10;
+/**
+ * Durchsucht offene Online-Datenbanken (Open Food Facts & USDA FoodData Central) über /api/food-search.
+ * Fällt bei lokaler Entwicklung ohne Cloudflare-Worker automatisch auf direkte Open-Food-Facts-Suche zurück.
+ */
+export async function searchOpenDatabases(query, { source = 'all' } = {}) {
+  const q = String(query || '').trim();
+  if (q.length < 2) return { results: [], warnings: [] };
+
+  try {
+    const res = await fetch(`/api/food-search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}`);
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      return {
+        results: Array.isArray(data.results) ? data.results : [],
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+      };
+    }
+  } catch (_) {
+    // Fallback unten
+  }
+
+  // Direkter Client-Fallback (nur Open Food Facts, da CORS-fähig)
+  if (source === 'usda') {
+    return {
+      results: [],
+      warnings: ['USDA-Suche benötigt den Cloudflare-Endpunkt (/api/food-search).'],
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = `https://de.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=10&fields=code,product_name,product_name_de,generic_name,generic_name_de,brands,serving_size,image_front_small_url,nutriments`;
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeoutId);
+    if (!res.ok) throw new Error(`Open Food Facts HTTP ${res.status}`);
+    const data = await res.json();
+    const results = (Array.isArray(data?.products) ? data.products : [])
+      .map(p => parseOpenFoodFactsProduct(p))
+      .filter(Boolean);
+    return { results, warnings: [] };
+  } catch (err) {
+    clearTimeout(timeoutId);
+    return { results: [], warnings: [err.message || 'Online-Suche fehlgeschlagen'] };
+  }
 }
 
 /**
- * Berechnet Nährwerte basierend auf 100g-Referenzwerten und einer Mengenangabe in Gramm.
+ * Berechnet Makro- und Mikronährwerte basierend auf 100g-Referenzwerten und einer Mengenangabe in Gramm.
  */
 export function calculatePortion(per100g, grams) {
-  const factor = (Number(grams) || 0) / 100;
-  return {
-    kcal: Math.round((per100g.kcal || 0) * factor),
-    protein: roundOne((per100g.protein || 0) * factor),
-    carbs: roundOne((per100g.carbs || 0) * factor),
-    fat: roundOne((per100g.fat || 0) * factor),
-  };
+  return scaleNutrients(per100g, grams);
 }
 
 function normalizeStr(str) {
@@ -318,5 +335,20 @@ export function searchBuiltinFoods(query) {
   }
 
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, 12).map(s => s.item);
+  return scored.slice(0, 12).map(s => enrichBlsFood(s.item));
 }
+
+export function enrichBlsFood(item) {
+  if (!item) return item;
+  const micros = BLS_MICROS_BY_ID[item.id] || {};
+  return {
+    ...item,
+    source: 'BLS',
+    per100g: {
+      ...item.per100g,
+      micros: { ...micros, ...(item.per100g?.micros || {}) },
+    },
+  };
+}
+
+export const searchBlsFoods = searchBuiltinFoods;
