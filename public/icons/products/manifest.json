@@ -2785,6 +2785,42 @@
     "rotbarsch": {
       "file": "rotbarsch.svg",
       "reviewed": true
+    },
+    "heilbutt": {
+      "file": "heilbutt.svg",
+      "reviewed": true
+    },
+    "karpfen": {
+      "file": "karpfen.svg",
+      "reviewed": true
+    },
+    "aal": {
+      "file": "aal.svg",
+      "reviewed": true
+    },
+    "lachsforelle": {
+      "file": "lachsforelle.svg",
+      "reviewed": true
+    },
+    "krabbensalat": {
+      "file": "krabbensalat.svg",
+      "reviewed": true
+    },
+    "thunfischsalat": {
+      "file": "thunfischsalat.svg",
+      "reviewed": true
+    },
+    "viktoriabarsch": {
+      "file": "viktoriabarsch.svg",
+      "reviewed": true
+    },
+    "seeteufel": {
+      "file": "seeteufel.svg",
+      "reviewed": true
+    },
+    "kaviar": {
+      "file": "kaviar.svg",
+      "reviewed": true
     }
   }
 }
