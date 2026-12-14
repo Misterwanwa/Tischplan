@@ -2821,6 +2821,34 @@
     "kaviar": {
       "file": "kaviar.svg",
       "reviewed": true
+    },
+    "minze": {
+      "file": "minze.svg",
+      "reviewed": true
+    },
+    "margarine": {
+      "file": "margarine.svg",
+      "reviewed": true
+    },
+    "quark": {
+      "file": "quark.svg",
+      "reviewed": true
+    },
+    "veganer_pizzakase": {
+      "file": "veganer_pizzakase.svg",
+      "reviewed": true
+    },
+    "esrom": {
+      "file": "esrom.svg",
+      "reviewed": true
+    },
+    "chaumes": {
+      "file": "chaumes.svg",
+      "reviewed": true
+    },
+    "saint_albry": {
+      "file": "saint_albry.svg",
+      "reviewed": true
     }
   }
 }
