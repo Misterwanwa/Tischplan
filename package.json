@@ -1,6 +1,6 @@
 {
   "name": "tischplan",
-  "version": "1.13.0",
+  "version": "1.13.1",
   "description": "2-Personen Speiseplaner mit KI-Rezeptsuche, Nährwerttracking und Kochbuch-Management",
   "type": "module",
   "scripts": {
@@ -14,7 +14,8 @@
     "html5-qrcode": "^2.3.8",
     "lucide-react": "^0.263.1",
     "react": "^18.2.0",
-    "react-dom": "^18.2.0"
+    "react-dom": "^18.2.0",
+    "webxtract": "^0.0.7"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.0.0",

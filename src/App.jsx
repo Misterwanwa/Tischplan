@@ -31,6 +31,7 @@ import {
   buildFullBackupPayload, validateBackupPayload, mergeCalorieLogs, mergeWeightLogs,
   calorieLogsToCsv, csvToCalorieLogs, weightLogsToCsv, csvToWeightLogs, triggerFileDownload,
 } from './modules/dataTransfer';
+import { extractRecipeWithAiFallback } from './modules/recipeExtractor';
 
 /* ---------------------------------- Design tokens ---------------------------------- */
 const inputCls = "w-full px-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-1 focus:ring-stone-900 bg-white";
@@ -621,33 +622,17 @@ async function extractRecipeFromUrl(url) {
       return scraped;
     }
 
-    // Fallback 1: Text-basierte KI-Extraktion aus dem bereinigten HTML-Text
-    try {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(html, 'text/html');
-      const cleanText = extractCleanRecipeTextFromDoc(doc);
-      if (cleanText && cleanText.length > 80) {
-        const prompt = `Du bist ein präziser Daten-Extraktor für Kochrezepte. Extrahiere das Rezept AUSSCHLIESSLICH aus dem folgenden Originaltext der Webseite (${cleanUrl}).
-STRIKTE REGELN:
-1. Erfinde KEINE Zutaten oder Schritte. Verwende ausschließlich die im Text genannten Zutaten und Arbeitsschritte.
-2. Wenn keine Zutaten im Text stehen, setze "ingredients": [].
-3. Wenn keine Zubereitungsschritte im Text stehen, setze "steps": [].
-4. Nimm keinesfalls Rezepte aus deinem Allgemeinwissen an!
-
-Originaltext der Webseite:
-${cleanText.slice(0, 18000)}
-
-Antworte AUSSCHLIESSLICH mit JSON im Format: ${RECIPE_JSON_SCHEMA}. Halte "steps" kurz (max. 8 Schritte). "nutrition" = Schätzung pro Portion falls angegeben.`;
-
-        const aiResult = await callAI(prompt, false);
-        if (aiResult && (aiResult.ingredients?.length > 0 || aiResult.steps?.length > 0)) {
-          aiResult.sourceUrl = cleanUrl;
-          if (scraped?.photo && !aiResult.photo) aiResult.photo = scraped.photo;
-          return aiResult;
-        }
-      }
-    } catch (parseErr) {
-      console.warn('Fehler bei Text-basierter Extraktion:', parseErr);
+    // Fallback 1: Zweistufige KI-Extraktion (webxtract Markdown -> DOM-Text-Fallback)
+    const fallbackResult = await extractRecipeWithAiFallback({
+      html,
+      url: cleanUrl,
+      scraped,
+      callAI,
+      recipeJsonSchema: RECIPE_JSON_SCHEMA,
+      extractCleanText: extractCleanRecipeTextFromDoc,
+    });
+    if (fallbackResult?.recipe) {
+      return fallbackResult.recipe;
     }
 
     // Falls HTML vorlag und ein sinnvoller Titel ermittelt wurde:
@@ -2630,28 +2615,24 @@ Antworte AUSSCHLIESSLICH im folgenden JSON-Format:
           return;
         }
 
-        const cleanText = extractCleanRecipeTextFromDoc(iframeDoc);
-        if (cleanText && cleanText.length > 80) {
-          const prompt = `Du bist ein präziser Daten-Extraktor für Kochrezepte. Extrahiere das Rezept AUSSCHLIESSLICH aus dem folgenden Originaltext der geladenen Seite (${activeUrl}).
-STRIKTE REGELN:
-1. Erfinde KEINE Zutaten oder Schritte. Verwende ausschließlich die im Text genannten Zutaten und Arbeitsschritte.
-2. Wenn keine Zutaten im Text stehen, setze "ingredients": [].
-3. Wenn keine Zubereitungsschritte im Text stehen, setze "steps": [].
-4. Nimm keinesfalls Rezepte aus deinem Allgemeinwissen an!
-
-Text der Seite:
-${cleanText.slice(0, 18000)}
-
-Antworte AUSSCHLIESSLICH mit JSON im Format: ${RECIPE_JSON_SCHEMA}. Halte "steps" kurz (max. 8 Schritte). "nutrition" = Schätzung pro Portion falls angegeben.`;
-
-          const aiResult = await callAI(prompt, false);
-          if (aiResult && ((aiResult.ingredients && aiResult.ingredients.length > 0) || (aiResult.steps && aiResult.steps.length > 0))) {
-            aiResult.sourceUrl = activeUrl;
-            setExtracted(aiResult);
-            setViewMode('reader');
-            showToast('Rezept aus Originaltext der Seite extrahiert!');
-            return;
-          }
+        const fallbackResult = await extractRecipeWithAiFallback({
+          html,
+          doc: iframeDoc,
+          url: activeUrl,
+          scraped,
+          callAI,
+          recipeJsonSchema: RECIPE_JSON_SCHEMA,
+          extractCleanText: extractCleanRecipeTextFromDoc,
+        });
+        if (fallbackResult?.recipe) {
+          setExtracted(fallbackResult.recipe);
+          setViewMode('reader');
+          showToast(
+            fallbackResult.method === 'webxtract-ai'
+              ? 'Rezept aus bereinigtem Seiteninhalt extrahiert!'
+              : 'Rezept aus Originaltext der Seite extrahiert!'
+          );
+          return;
         }
       }
 
@@ -6347,7 +6328,7 @@ function SettingsTab() {
         weightLogsByPerson[i] = await storageGet(`weight_logs_${i}`, true, []) || [];
       }
       const payload = buildFullBackupPayload({
-        version: '1.13.0',
+        version: '1.13.1',
         settings,
         recipes,
         mealplanIndex,
@@ -7710,12 +7691,12 @@ function SettingsTab() {
 
       <div className={cardCls + " bg-stone-50 border-dashed border-stone-300 text-center flex flex-col items-center justify-center p-4"}>
         <div className="text-xs text-stone-400 font-mono uppercase tracking-widest">Programmversion</div>
-        <div className="text-lg font-bold text-stone-800 mt-1">v1.13.0</div>
+        <div className="text-lg font-bold text-stone-800 mt-1">v1.13.1</div>
         <div className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full mt-1.5 border border-emerald-100 uppercase tracking-wider font-mono">
           Codename: Nudelauflauf 🍝
         </div>
         <div className="text-[10px] text-stone-450 mt-2 font-mono uppercase leading-normal">
-          Verlauf: v1.0.0 (Apfelkuchen) · v1.1.0 (Brokkoliauflauf) · v1.2.0 (Cacio e Pepe) · v1.3.6 (Dampfnudel) · v1.4.1 (Erbsensuppe) · v1.5.7 (Flammkuchen) · v1.6.0 (Gyros) · v1.7.3 (Hefezopf) · v1.8.22 (Ingwertee) · v1.9.1 (Jägermeister) · v1.10.19 (Kaiserschmarrn) · v1.11.7 (Lebkuchen) · v1.12.2 (Milchreis) · v1.13.0 (Nudelauflauf)
+          Verlauf: v1.0.0 (Apfelkuchen) · v1.1.0 (Brokkoliauflauf) · v1.2.0 (Cacio e Pepe) · v1.3.6 (Dampfnudel) · v1.4.1 (Erbsensuppe) · v1.5.7 (Flammkuchen) · v1.6.0 (Gyros) · v1.7.3 (Hefezopf) · v1.8.22 (Ingwertee) · v1.9.1 (Jägermeister) · v1.10.19 (Kaiserschmarrn) · v1.11.7 (Lebkuchen) · v1.12.2 (Milchreis) · v1.13.1 (Nudelauflauf)
         </div>
       </div>
 
