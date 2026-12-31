@@ -2849,6 +2849,42 @@
     "saint_albry": {
       "file": "saint_albry.svg",
       "reviewed": true
+    },
+    "fol_epi": {
+      "file": "fol_epi.svg",
+      "reviewed": true
+    },
+    "lammkeule": {
+      "file": "lammkeule.svg",
+      "reviewed": true
+    },
+    "fischfrikadellen": {
+      "file": "fischfrikadellen.svg",
+      "reviewed": true
+    },
+    "bismarckhering": {
+      "file": "bismarckhering.svg",
+      "reviewed": true
+    },
+    "rollmops": {
+      "file": "rollmops.svg",
+      "reviewed": true
+    },
+    "brathering": {
+      "file": "brathering.svg",
+      "reviewed": true
+    },
+    "schlemmerfilet": {
+      "file": "schlemmerfilet.svg",
+      "reviewed": true
+    },
+    "fischfond": {
+      "file": "fischfond.svg",
+      "reviewed": true
+    },
+    "krebssuppe": {
+      "file": "krebssuppe.svg",
+      "reviewed": true
     }
   }
 }
